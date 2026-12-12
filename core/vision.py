@@ -1234,7 +1234,7 @@ def _row_looks_like_count(row) -> bool:
     """
     if len(row) != 5:
         return False
-    if any(c[2] > 16 for c in row):  # 全部必须是窄字形（数字/括号/斜杠）
+    if any(c[2] > 20 for c in row):  # 全部必须是窄字形（数字/括号/斜杠）
         return False
     hs = [c[3] for c in row]
     mid_max = max(hs[1:4])
@@ -1243,20 +1243,80 @@ def _row_looks_like_count(row) -> bool:
     return True
 
 
-def _parse_count_row(row) -> Optional[Tuple[int, int]]:
-    """把「(a/b)」按 x 聚类，去掉两侧括号后取首尾数字。"""
-    if len(row) < 4:
-        return None
+def _white_comps(crop, thr: int):
+    """取白/浅色字形的连通块，**不做闭运算**（闭运算会把「(0」粘成一团）。
+
+    注意两档亮度都要覆盖：
+      - 已选牌时按钮是亮洋红、文字接近纯白（gray≈255）；
+      - 未选牌时按钮变灰、文字也随之变暗（实测 gray 峰值仅 ≈180）。
+    """
+    if crop is None or crop.size == 0:
+        return []
+    gray = (crop[:, :, 0].astype(int) + crop[:, :, 1].astype(int) + crop[:, :, 2].astype(int)) / 3.0
+    mask = (gray > thr).astype(np.uint8) * 255
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, ar = stats[i]
+        if ar < 20 or w < 3 or h < 12 or w > 50 or h > 60:
+            continue
+        comp = (lab[y : y + h, x : x + w] == i).astype(np.uint8) * 255
+        out.append((int(x), int(y), int(w), int(h), comp))
+    return out
+
+
+def _group_rows(comps, y_gap: int = 14) -> List[list]:
+    if not comps:
+        return []
+    comps = sorted(comps, key=lambda c: c[1])
+    rows: List[list] = []
+    cur = [comps[0]]
+    for c in comps[1:]:
+        if abs((c[1] + c[3] / 2.0) - (cur[-1][1] + cur[-1][3] / 2.0)) <= y_gap:
+            cur.append(c)
+        else:
+            rows.append(cur)
+            cur = [c]
+    rows.append(cur)
+    return [sorted(r, key=lambda c: c[0]) for r in rows if len(r) >= 2]
+
+
+def _x_runs(row, gap: int = 14) -> List[list]:
+    if not row:
+        return []
     runs: List[list] = []
     cur = [row[0]]
     for c in row[1:]:
-        if c[0] - (cur[-1][0] + cur[-1][2]) <= 14:
+        if c[0] - (cur[-1][0] + cur[-1][2]) <= gap:
             cur.append(c)
         else:
             runs.append(cur)
             cur = [c]
     runs.append(cur)
-    for run in sorted(runs, key=lambda r: -len(r)):
+    return runs
+
+
+# 计数文字搜索区（相对坐标）：覆盖灰/亮两种按钮状态下的「(n/m)」
+DISCARD_COUNT_SEARCH_ZONE = (0.82, 0.68, 0.97, 0.88)
+
+
+def _find_count_row(crop) -> Optional[list]:
+    """在给定裁剪里找「(a/b)」字行，多阈值兼容亮字与暗字。"""
+    if crop is None or crop.size == 0:
+        return None
+    for thr in (210, 200, 190, 180, 170, 160, 150, 140, 130, 120):
+        for row in _group_rows(_white_comps(crop, thr)):
+            for run in _x_runs(row):
+                if _row_looks_like_count(run):
+                    return run
+    return None
+
+
+def _parse_count_row(row) -> Optional[Tuple[int, int]]:
+    """把「(a/b)」按 x 聚类，去掉两侧括号后取首尾数字。"""
+    if not row:
+        return None
+    for run in sorted(_x_runs(row), key=lambda r: -len(r)):
         if not _row_looks_like_count(run):
             continue
         inner = run[1:-1]  # 去掉两侧括号
@@ -1280,41 +1340,30 @@ def _discard_button_rows(img) -> List[list]:
     return rows
 
 
-def has_discard_count_text(img, rect: Optional[Tuple[int, int, int, int]] = None) -> bool:
-    """弃牌界面判据：洋红按钮内存在「(n/m)」形态的白字行。
+def _count_search_crop(img, rect=None):
+    if rect is not None:
+        return _discard_count_crop(img, rect)
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = DISCARD_COUNT_SEARCH_ZONE
+    return img[int(h * y1):int(h * y2), int(w * x1):int(w * x2)]
 
-    无洋红按钮时（离线/合成图）退回固定 ROI 的宽松判据，兼容历史调用方。
-    """
+
+def has_discard_count_text(img, rect: Optional[Tuple[int, int, int, int]] = None) -> bool:
+    """弃牌界面判据：按钮内存在「(n/m)」形态的白字行（灰/亮按钮都适用）。"""
     if rect is None and _discard_button_rows(img):
         return True
-    crop = _discard_count_crop(img, rect or DISCARD_COUNT_RECT)
-    if crop is None or crop.size == 0:
-        return False
-    for thr in (200, 190, 180, 170, 150):
-        comps = _components_at(crop, thr)
-        blocks = [c for c in comps if 5 <= c[2] <= 40 and 14 <= c[3] <= 36]
-        if len(blocks) >= 3:
-            return True
-    return False
+    return _find_count_row(_count_search_crop(img, rect)) is not None
 
 
 def read_discard_count(img, rect: Optional[Tuple[int, int, int, int]] = None) -> Optional[Tuple[int, int]]:
-    """纯模板数字识别弃牌计数 (sel, need)，不依赖 OCR。"""
+    """纯模板数字识别弃牌计数 (sel, need)，不依赖 OCR / 不依赖按钮颜色。"""
     if rect is None:
         rows = _discard_button_rows(img)
         if rows:
-            return _parse_count_row(rows[-1])
-        crop = _discard_count_crop(img, DISCARD_COUNT_RECT)
-    else:
-        crop = _discard_count_crop(img, rect)
-    if crop is None or crop.size == 0:
-        return None
-    for thr in (200, 190, 180, 170, 160):
-        comps = _components_at(crop, thr)
-        got = _parse_count_row(comps)
-        if got is not None:
-            return got
-    return None
+            got = _parse_count_row(rows[-1])
+            if got is not None:
+                return got
+    return _parse_count_row(_find_count_row(_count_search_crop(img, rect)))
 
 
 def _read_score_panel(img):

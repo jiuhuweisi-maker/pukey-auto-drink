@@ -1614,10 +1614,13 @@ class TestBotEngine(unittest.TestCase):
         self.assertEqual((cx, cy), DISCARD_CONFIRM_XY)
 
     def test_has_discard_count_text_detects_count_blocks(self):
-        """弃牌界面判据：ROI 内出现「(n/m)」形态的文字块就算命中（不要求认出数字）。"""
+        """弃牌界面判据：出现「(a/b)」5 连窄字行就算命中（不要求认出数字）。
+
+        注意字形之间必须留空隙：紧贴的方块会被连通域合成一块，与真实字形不符。
+        """
         img = np.zeros((1199, 1920, 3), dtype=np.uint8)
-        for x, w, h, y in ((1674, 9, 36, 12), (1683, 11, 29, 15), (1699, 9, 29, 15),
-                           (1711, 11, 29, 15), (1724, 9, 36, 12)):
+        for x, w, h, y in ((1674, 9, 36, 12), (1687, 11, 29, 15), (1702, 9, 29, 15),
+                           (1715, 11, 29, 15), (1729, 9, 36, 12)):
             img[940 + y:940 + y + h, x:x + w] = 255
         self.assertTrue(vision.has_discard_count_text(img))
         self.assertFalse(vision.has_discard_count_text(np.zeros((1199, 1920, 3), dtype=np.uint8)))
@@ -3616,6 +3619,18 @@ class TestClickStormSafety(unittest.TestCase):
         self.assertTrue(hit)
         self.assertEqual((sel, need), (1, 1))
         self.assertEqual(src, "数字计数")
+
+    def test_real_discard_gray_button_reads_0_of_1(self):
+        """真实弃牌帧（未选牌，按钮变灰、文字变暗）：仍必须读出 (0,1)。
+
+        实机 18:30 复现：灰按钮下文字灰度峰值仅 ≈180，亮字阈值全失效 →
+        计数读不到 → 误走「只点确认」→ 0/1 时永远点不动。
+        """
+        img = _load_fixture("discard_0of1.jpg")
+        hit, sel, need, src = bot_engine.detect_discard_state(img)
+        self.assertTrue(hit)
+        self.assertEqual((sel, need), (0, 1))
+        self.assertTrue(vision.has_discard_count_text(img))
 
     def test_real_duel_frame_not_misread_as_discard(self):
         """真实对决帧：同为洋红按钮，但只有一行文字 → 不是弃牌，也不许读出计数。"""
