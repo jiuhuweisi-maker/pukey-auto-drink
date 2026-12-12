@@ -16,6 +16,22 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
+FIXTURE_DIR = os.path.join(ROOT_DIR, "tests", "fixtures")
+
+
+def _load_fixture(name):
+    """加载实机截图夹具（1920x1199 参考系）；缺失时跳过而非误报失败。"""
+    import cv2
+
+    path = os.path.join(FIXTURE_DIR, name)
+    if not os.path.exists(path):
+        raise unittest.SkipTest("缺少测试夹具: %s" % name)
+    # 仓库路径含中文，cv2.imread 在 Windows 上会静默失败 → 用 fromfile 解码
+    img = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise unittest.SkipTest("测试夹具解码失败: %s" % name)
+    return img
+
 from core import bot_engine
 from core import self_heal
 from core import vision
@@ -3582,14 +3598,31 @@ class TestClickStormSafety(unittest.TestCase):
         self.assertAlmostEqual(cx, 1650, delta=25)
         self.assertAlmostEqual(cy, 860, delta=25)
 
-    def test_detect_discard_state_by_pink_button_when_count_unreadable(self):
-        """实机回归：计数区读不到时，只要有洋红按钮就必须判为弃牌界面。"""
+    def test_bare_magenta_button_is_not_discard(self):
+        """回归（18:21）：只有洋红色块、没有「(a/b)」两行结构 → 绝不能判为弃牌。
+
+        实机「对决」按钮与「弃牌」按钮同为洋红，单凭色块会把对决误判成弃牌(1/7)。
+        """
         img = np.zeros((1199, 1920, 3), dtype=np.uint8)
         img[820:900, 1500:1800] = (141, 59, 255)
         hit, sel, need, src = bot_engine.detect_discard_state(img)
+        self.assertFalse(hit)
+        self.assertIsNone(vision.read_discard_count(img))
+
+    def test_real_discard_frame_reads_1_of_1(self):
+        """真实弃牌帧：「弃牌(1/1)」必须被识别为弃牌界面并读出 (1,1)。"""
+        img = _load_fixture("discard_1of1.jpg")
+        hit, sel, need, src = bot_engine.detect_discard_state(img)
         self.assertTrue(hit)
-        self.assertIsNone(sel)
-        self.assertEqual(src, "粉色按钮")
+        self.assertEqual((sel, need), (1, 1))
+        self.assertEqual(src, "数字计数")
+
+    def test_real_duel_frame_not_misread_as_discard(self):
+        """真实对决帧：同为洋红按钮，但只有一行文字 → 不是弃牌，也不许读出计数。"""
+        img = _load_fixture("duel_stage.jpg")
+        hit, sel, need, src = bot_engine.detect_discard_state(img)
+        self.assertFalse(hit, "对决界面被误判成弃牌会去点确认，可能误触对决")
+        self.assertIsNone(vision.read_discard_count(img))
 
     def test_discard_unknown_count_never_blind_clicks_cards(self):
         """计数未知 → 只点确认，绝不盲点手牌（盲点会把已选的牌取消）。"""

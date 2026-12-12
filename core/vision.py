@@ -1184,51 +1184,67 @@ def _discard_count_crop(img, rect):
     return img[y1:y2, x1:x2]
 
 
-def _count_rect_or_default(img, rect):
-    if rect is not None:
-        return rect
-    return discard_count_region(img) or DISCARD_COUNT_RECT
+def _button_text_rows(img, bbox) -> List[list]:
+    """把洋红按钮内的白字按行拆分，返回按 y 从上到下的行列表（每行是组件数组）。
 
-
-def _white_row_components(crop, thr: int):
-    """白字行的连通块（不做闭运算，避免「(1」被粘成一个块）。
-
-    计数文字是「洋红底 + 白字」，用 180~210 高阈值只取白字最干净；
-    低阈值会把按钮笔刷边缘一起卷进来。返回同一文字行内按 x 排序的组件。
+    关键鉴别（实机 18:21 复现）：「弃牌」按钮是**两行**文字（上「弃牌」下「(1/1)」），
+    而「对决」按钮是**一行**。洋红色块本身完全一样，只能靠文字行数区分。
+    不满足两行的按钮（例如对决）返回空列表。
     """
-    if crop is None or crop.size == 0:
+    x1, y1, x2, y2 = bbox[2], bbox[3], bbox[4], bbox[5]
+    h_img, w_img = img.shape[:2]
+    x1 = max(0, int(x1)); y1 = max(0, int(y1))
+    x2 = min(w_img, int(x2)); y2 = min(h_img, int(y2))
+    if x2 <= x1 or y2 <= y1:
         return []
-    gray = (crop[:, :, 0].astype(int) + crop[:, :, 1].astype(int) + crop[:, :, 2].astype(int)) / 3.0
-    mask = (gray > thr).astype(np.uint8) * 255
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask)
-    comps = []
-    for i in range(1, n):
-        x, y, w, h, ar = stats[i]
-        if ar < 25 or h < 14 or w < 3 or w > 40 or h > 42:
-            continue  # 排除巨大「弃牌」二字与按钮边缘高光
-        comp = (lab[y : y + h, x : x + w] == i).astype(np.uint8) * 255
-        comps.append((int(x), int(y), int(w), int(h), comp))
-    if not comps:
-        return []
-    comps.sort(key=lambda c: c[1])
-    rows: List[list] = []
-    cur = [comps[0]]
-    for c in comps[1:]:
-        if abs((c[1] + c[3] / 2.0) - (cur[-1][1] + cur[-1][3] / 2.0)) <= 12:
-            cur.append(c)
-        else:
-            rows.append(cur)
-            cur = [c]
-    rows.append(cur)
-    return sorted(max(rows, key=len), key=lambda c: c[0])
+    crop = img[y1:y2, x1:x2]
+    for thr in (200, 190, 180):
+        gray = (crop[:, :, 0].astype(int) + crop[:, :, 1].astype(int) + crop[:, :, 2].astype(int)) / 3.0
+        mask = (gray > thr).astype(np.uint8) * 255
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(mask)
+        comps = []
+        for i in range(1, n):
+            x, y, w, h, ar = stats[i]
+            if ar < 30 or w < 3 or h < 12 or w > 90 or h > 80:
+                continue
+            comp = (lab[y : y + h, x : x + w] == i).astype(np.uint8) * 255
+            comps.append((int(x), int(y), int(w), int(h), comp))
+        if len(comps) < 4:
+            continue
+        comps.sort(key=lambda c: c[1])
+        rows: List[list] = []
+        cur = [comps[0]]
+        for c in comps[1:]:
+            if abs((c[1] + c[3] / 2.0) - (cur[-1][1] + cur[-1][3] / 2.0)) <= 14:
+                cur.append(c)
+            else:
+                rows.append(cur)
+                cur = [c]
+        rows.append(cur)
+        rows = [sorted(r, key=lambda c: c[0]) for r in rows if len(r) >= 2]
+        if len(rows) >= 2:
+            return sorted(rows, key=lambda r: r[0][1])
+    return []
+
+
+def _row_looks_like_count(row) -> bool:
+    """「(a/b)」结构校验：恰好 5 个窄字块，且两侧括号比中间数字更高。
+
+    这条校验专门挡住「对决」这类误判：对决只有一行、字符更宽，凑不出该结构。
+    """
+    if len(row) != 5:
+        return False
+    if any(c[2] > 16 for c in row):  # 全部必须是窄字形（数字/括号/斜杠）
+        return False
+    hs = [c[3] for c in row]
+    mid_max = max(hs[1:4])
+    if hs[0] < mid_max - 2 or hs[4] < mid_max - 2:
+        return False
+    return True
 
 
 def _parse_count_row(row) -> Optional[Tuple[int, int]]:
-    """把「(a/b)」按 x 聚类，去掉两侧括号后取首尾数字。
-
-    实机形态：( a / b )，括号更高（h≈35）、数字更矮（h≈28~29）、「1」很窄。
-    旧逻辑用 cw>=8 过滤把「1」全丢、又把括号误判成数字 → 「1/1」永远读不出。
-    """
+    """把「(a/b)」按 x 聚类，去掉两侧括号后取首尾数字。"""
     if len(row) < 4:
         return None
     runs: List[list] = []
@@ -1241,11 +1257,9 @@ def _parse_count_row(row) -> Optional[Tuple[int, int]]:
             cur = [c]
     runs.append(cur)
     for run in sorted(runs, key=lambda r: -len(r)):
-        if len(run) < 4:
+        if not _row_looks_like_count(run):
             continue
         inner = run[1:-1]  # 去掉两侧括号
-        if len(inner) < 2:
-            continue
         a_d = classify_digit(inner[0][4])
         b_d = classify_digit(inner[-1][4])
         if not (a_d and b_d and a_d.isdigit() and b_d.isdigit()):
@@ -1256,24 +1270,48 @@ def _parse_count_row(row) -> Optional[Tuple[int, int]]:
     return None
 
 
+def _discard_button_rows(img) -> List[list]:
+    btn = find_discard_button(img)
+    if btn is None:
+        return []
+    rows = _button_text_rows(img, btn)
+    if len(rows) < 2 or not _row_looks_like_count(rows[-1]):
+        return []  # 单行/结构不符（对决）→ 不是弃牌
+    return rows
+
+
 def has_discard_count_text(img, rect: Optional[Tuple[int, int, int, int]] = None) -> bool:
-    """弃牌界面判据：按钮内存在「(n/m)」形态的白字行（不要求认出具体数字）。"""
-    crop = _discard_count_crop(img, _count_rect_or_default(img, rect))
+    """弃牌界面判据：洋红按钮内存在「(n/m)」形态的白字行。
+
+    无洋红按钮时（离线/合成图）退回固定 ROI 的宽松判据，兼容历史调用方。
+    """
+    if rect is None and _discard_button_rows(img):
+        return True
+    crop = _discard_count_crop(img, rect or DISCARD_COUNT_RECT)
     if crop is None or crop.size == 0:
         return False
-    for thr in (200, 190, 180):
-        if len(_white_row_components(crop, thr)) >= 4:
+    for thr in (200, 190, 180, 170, 150):
+        comps = _components_at(crop, thr)
+        blocks = [c for c in comps if 5 <= c[2] <= 40 and 14 <= c[3] <= 36]
+        if len(blocks) >= 3:
             return True
     return False
 
 
 def read_discard_count(img, rect: Optional[Tuple[int, int, int, int]] = None) -> Optional[Tuple[int, int]]:
     """纯模板数字识别弃牌计数 (sel, need)，不依赖 OCR。"""
-    crop = _discard_count_crop(img, _count_rect_or_default(img, rect))
+    if rect is None:
+        rows = _discard_button_rows(img)
+        if rows:
+            return _parse_count_row(rows[-1])
+        crop = _discard_count_crop(img, DISCARD_COUNT_RECT)
+    else:
+        crop = _discard_count_crop(img, rect)
     if crop is None or crop.size == 0:
         return None
     for thr in (200, 190, 180, 170, 160):
-        got = _parse_count_row(_white_row_components(crop, thr))
+        comps = _components_at(crop, thr)
+        got = _parse_count_row(comps)
         if got is not None:
             return got
     return None

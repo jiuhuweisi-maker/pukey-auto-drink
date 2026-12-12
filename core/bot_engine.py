@@ -3470,10 +3470,9 @@ def detect_discard_state(img) -> Tuple[bool, Optional[int], Optional[int], str]:
             return True, sel, need, "数字计数"
     if has_discard_count_text(img):
         return True, None, None, "计数文字"
-    # 洋红大按钮是最稳的视觉锚点（实机 18:08 复现：计数区读不到导致整个弃牌
-    # 界面被漏判，日志一直刷「调配酒水」）。按钮在 → 就是弃牌界面。
-    if find_discard_button(img) is not None:
-        return True, None, None, "粉色按钮"
+    # 注意：不能再单凭「有洋红按钮」就判弃牌 —— 「对决」按钮也是同款洋红，
+    # 实机 18:21 因此把对决界面误判成弃牌(1/7)并去点确认。has_discard_count_text
+    # 已要求按钮内存在「(a/b)」两行结构，足以区分，故这里不再加裸按钮判据。
     if find_template(img, "discard_button.png", 0.72) is not None:
         return True, None, None, "按钮模板"
     if not is_ocr_disabled():
