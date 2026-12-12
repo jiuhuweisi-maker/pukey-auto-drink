@@ -1,0 +1,36 @@
+# ---- Python / venv ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# ---- 运行时日志与现场留证 ----
+logs/
+*.log
+monitor_stdout.log
+
+# ---- 本机大体积快照 / 标定转储 ----
+snap_before.json
+snap_*.npz
+diffbase_*.npz
+anchor_hits.json
+struct_hits.json
+youcands.json
+cand56.json
+drink_diff.json
+raw_*.html
+
+# ---- 备份文件 ----
+*.bak
+*.bak_*
+auto_drink.py.bak*
+run.*.log
+
+# ---- 系统 / 编辑器 / Agent ----
+Thumbs.db
+.DS_Store
+.workbuddy/
+.idea/
+.vscode/

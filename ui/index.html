@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DEMON BAR · 酒鬼女神的酒诡</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部无边框标题栏 -->
+    <header class="titlebar">
+      <div class="title-drag-area pywebview-drag-region">
+        <!-- 1.5px 线性 SVG 酒杯图标 -->
+        <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M8 22h8" />
+          <path d="M12 15v7" />
+          <path d="M17 3H7l-1 6a6 6 0 0 0 12 0l-1-6z" />
+          <path d="M6.8 8h10.4" />
+        </svg>
+        <div class="brand-titles">
+          <div class="brand-name">DEMON BAR</div>
+          <div class="brand-sub">PUKEY GODDESS SHOT TRICK · CONTROL CENTER</div>
+        </div>
+      </div>
+
+      <div class="title-actions">
+        <div id="connPill" class="conn-pill">
+          <span class="conn-dot"></span>
+          <span id="connText">正在连接...</span>
+        </div>
+        <div class="win-btns">
+          <button id="btnPin" class="win-btn active" title="窗口置顶">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 17v5" />
+              <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+            </svg>
+          </button>
+          <button id="btnMin" class="win-btn" title="最小化">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <path d="M5 12h14" />
+            </svg>
+          </button>
+          <button id="btnClose" class="win-btn close" title="关闭">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 主工作区 -->
+    <div class="workspace">
+      <!-- 左侧导航栏 -->
+      <aside class="sidebar">
+        <div class="nav-section-label">功能导航</div>
+        <nav class="nav-list" id="navList">
+          <div class="nav-indicator" id="navIndicator"></div>
+          <button class="nav-item active" data-page="page-play">
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="m10 9 5 3-5 3V9z" />
+            </svg>
+            <span>对局代打</span>
+          </button>
+          <button class="nav-item" data-page="page-endings">
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m16 3 4 4-4 4" />
+              <path d="M20 7H4" />
+              <path d="m8 21-4-4 4-4" />
+              <path d="M4 17h16" />
+            </svg>
+            <span>11 结局路线</span>
+          </button>
+          <button class="nav-item" data-page="page-cheats">
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+            </svg>
+            <span>快捷修改</span>
+          </button>
+          <button class="nav-item" data-page="page-overlay">
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <path d="M3 9h18" />
+              <path d="M9 21V9" />
+            </svg>
+            <span>浮窗设置</span>
+          </button>
+          <button class="nav-item" data-page="page-logs">
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <path d="M14 2v6h6" />
+              <path d="M8 13h8" />
+              <path d="M8 17h5" />
+            </svg>
+            <span>运行日志</span>
+          </button>
+        </nav>
+      </aside>
+
+      <!-- 右侧内容区 -->
+      <main class="content-viewport">
+        <!-- Page 1: 对局代打 -->
+        <section id="page-play" class="page active">
+          <div class="page-header">
+            <div class="page-title">对局代打</div>
+            <div class="page-sub">AUTO-PLAY &amp; TABLE INTEL</div>
+          </div>
+
+          <div class="kv-group">
+            <div class="kv-row">
+              <span class="kv-label">实时酒杯透视</span>
+              <span id="intelCups" class="kv-value tabular">左 ?°  |  中 ?°  |  右 ?°</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">FEMME / YOU 醉酒度</span>
+              <span id="intelDrunk" class="kv-value tabular">?/?  ·  ?/?</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">当前目标结局</span>
+              <span id="intelEnding" class="kv-value tabular">00. 自由模式 · 常规核爆推图</span>
+            </div>
+            <div class="kv-row kv-row-select">
+              <span class="kv-label">切换结局路线</span>
+              <span class="select-wrap">
+                <select id="endingSelect" class="ending-select" aria-label="切换结局路线"></select>
+                <span class="select-caret" aria-hidden="true"></span>
+              </span>
+            </div>
+            <div class="kv-row kv-row-strategy">
+              <span class="kv-label">生效策略</span>
+              <span class="strategy-line">
+                <span id="intelMode" class="kv-value tabular strategy-badge">超醉核爆胜</span>
+                <span id="intelStrict" class="strict-chip">严格超醉 ON</span>
+              </span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">策略要点</span>
+              <span id="intelStrategyNote" class="kv-value neutral">—</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">持有硬币</span>
+              <span id="intelCoins" class="kv-value neutral tabular">?</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">OCR 引擎</span>
+              <span id="intelOcr" class="kv-value neutral tabular">未加载 · 极速模式</span>
+            </div>
+          </div>
+
+          <div class="section-heading">
+            <span>快捷控制</span>
+          </div>
+
+          <div class="control-list">
+            <div class="control-row" data-toggle="1">
+              <div class="control-left">
+                <span class="hotkey-tag tabular">[Num 1]</span>
+                <span class="control-title">全自动代打</span>
+              </div>
+              <div class="pill-toggle" id="toggle-1">
+                <span class="pill-text">OFF</span>
+                <span class="pill-knob"></span>
+              </div>
+            </div>
+            <div class="control-row" data-toggle="2">
+              <div class="control-left">
+                <span class="hotkey-tag tabular">[Num 2]</span>
+                <span class="control-title">透视三杯真实度数</span>
+              </div>
+              <div class="pill-toggle on" id="toggle-2">
+                <span class="pill-text">ON</span>
+                <span class="pill-knob"></span>
+              </div>
+            </div>
+            <div class="control-row" data-toggle="3">
+              <div class="control-left">
+                <span class="hotkey-tag tabular">[Num 3]</span>
+                <span class="control-title">允许跳过过场动画</span>
+                <span class="control-hint">防误跳新结局</span>
+              </div>
+              <div class="pill-toggle" id="toggle-3">
+                <span class="pill-text">OFF</span>
+                <span class="pill-knob"></span>
+              </div>
+            </div>
+            <div class="control-row" data-toggle="4">
+              <div class="control-left">
+                <span class="hotkey-tag tabular">[Num 4]</span>
+                <span class="control-title">永不超限 / 锁定生命</span>
+              </div>
+              <div class="pill-toggle" id="toggle-4">
+                <span class="pill-text">OFF</span>
+                <span class="pill-knob"></span>
+              </div>
+            </div>
+            <div class="control-row" data-toggle="5">
+              <div class="control-left">
+                <span class="hotkey-tag tabular">[Num 5]</span>
+                <span class="control-title">游戏 3 倍速</span>
+              </div>
+              <div class="pill-toggle" id="toggle-5">
+                <span class="pill-text">OFF</span>
+                <span class="pill-knob"></span>
+              </div>
+            </div>
+            <div class="control-row" data-toggle="8">
+              <div class="control-left">
+                <span class="hotkey-tag tabular">[Num 8]</span>
+                <span class="control-title">游戏内任务指引浮窗</span>
+              </div>
+              <div class="pill-toggle on" id="toggle-8">
+                <span class="pill-text">ON</span>
+                <span class="pill-knob"></span>
+              </div>
+            </div>
+            <div class="control-row" data-toggle="9">
+              <div class="control-left">
+                <span class="hotkey-tag tabular">极速</span>
+                <span class="control-title">极速模式 · 禁用OCR(纯模板+桥接)</span>
+              </div>
+              <div class="pill-toggle on" id="toggle-9">
+                <span class="pill-text">ON</span>
+                <span class="pill-knob"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="action-banner">
+            <div class="banner-label">当前动作</div>
+            <div id="actionBannerText" class="banner-text">酒馆待命中，按 [Num 1] 或点击开关启动自动代打。</div>
+          </div>
+        </section>
+
+        <!-- Page 2: 11 结局路线 -->
+        <section id="page-endings" class="page">
+          <div class="page-header">
+            <div class="page-title">11 结局路线</div>
+            <div class="page-sub">ENDINGS &amp; ACHIEVEMENT ROUTES</div>
+          </div>
+          <p class="ending-intro">已内置「局内机制 → 主线收集 → 99层」推荐顺序。阶段二推进时请保持「遇到『是否跳过过场？』默认暂停」开启，避免误跳未看过的剧情。</p>
+          <div class="view-switch" role="tablist" aria-label="结局排序视图">
+            <button class="view-tab active" data-view="recommend" role="tab">按推荐顺序（默认）</button>
+            <button class="view-tab" data-view="number" role="tab">按成就编号 (01-11)</button>
+          </div>
+          <div id="quickRecommendBar" class="quick-recommend-bar">
+            <span class="qr-text">全结局进度 <b id="qrProgress">0/11</b> ｜ 当前推荐下一步：<b id="qrNext">—</b></span>
+            <button id="qrSetCurrent" class="qr-btn" type="button">一键设为当前路线</button>
+          </div>
+          <div class="section-heading">
+            <span>选择当前攻略目标（自动同步策略与浮窗指引）</span>
+            <span id="endingProgressText" class="kv-value tabular">0 / 11</span>
+          </div>
+          <div class="progress-bar-wrap">
+            <div id="endingProgressFill" class="progress-bar-fill"></div>
+          </div>
+          <div id="endingList" class="ending-list"></div>
+        </section>
+
+        <!-- Page 3: 快捷修改 -->
+        <section id="page-cheats" class="page">
+          <div class="page-header">
+            <div class="page-title">快捷修改</div>
+            <div class="page-sub">UE4SS MEMORY &amp; CHEATS</div>
+          </div>
+          <div class="kv-group">
+            <div class="kv-row">
+              <span class="kv-label">UE4SS 桥接状态</span>
+              <span id="cheatBridgeState" class="kv-value">检测中...</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">实时硬币</span>
+              <span id="cheatCoins" class="kv-value tabular">?</span>
+            </div>
+          </div>
+
+          <div class="section-heading"><span>瞬发修改指令</span></div>
+          <div class="control-list">
+            <div class="control-row" style="cursor: default;">
+              <div class="control-left">
+                <span class="hotkey-tag tabular">[Num 6]</span>
+                <span class="control-title">恶魔下杯必吐 (Instant Win)</span>
+              </div>
+              <button class="action-btn" data-action="6">触发</button>
+            </div>
+            <div class="control-row" style="cursor: default;">
+              <div class="control-left">
+                <span class="hotkey-tag tabular">[Num 7]</span>
+                <span class="control-title">硬币 +500 (Add Coins)</span>
+              </div>
+              <button class="action-btn" data-action="7">+500</button>
+            </div>
+            <div class="control-row" style="cursor: default;">
+              <div class="control-left">
+                <span class="hotkey-tag">UE4SS</span>
+                <span class="control-title">自动安装 / 校验桥接 Mod</span>
+              </div>
+              <button id="btnInstallMod" class="action-btn">安装 / 校验</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Page 4: 浮窗设置 -->
+        <section id="page-overlay" class="page">
+          <div class="page-header">
+            <div class="page-title">浮窗设置</div>
+            <div class="page-sub">IN-GAME HUD &amp; CALLOUT</div>
+          </div>
+          <div class="kv-group">
+            <div class="kv-row">
+              <span class="kv-label">任务浮窗鼠标穿透</span>
+              <span id="hudPenetrate" class="kv-value">已启用</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">选项高亮框选</span>
+              <span id="calloutPenetrate" class="kv-value">已启用</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">当前高亮关键词</span>
+              <span id="overlayKeywords" class="kv-value neutral">无</span>
+            </div>
+          </div>
+
+          <div class="control-list">
+            <div class="control-row" data-toggle="8">
+              <div class="control-left">
+                <span class="hotkey-tag tabular">[Num 8]</span>
+                <span class="control-title">显示游戏内任务指引浮窗</span>
+              </div>
+              <div class="pill-toggle on" id="toggle-8-dup">
+                <span class="pill-text">ON</span>
+                <span class="pill-knob"></span>
+              </div>
+            </div>
+            <div class="control-row" style="cursor: default;">
+              <div class="control-left">
+                <span class="hotkey-tag">透明度</span>
+                <span class="control-title">HUD 浮窗透明度</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <input id="alphaSlider" class="range-slider" type="range" min="45" max="98" value="84" />
+                <span id="alphaVal" class="kv-value tabular" style="min-width:38px;text-align:right;">84%</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Page 5: 运行日志 -->
+        <section id="page-logs" class="page">
+          <div class="page-header">
+            <div class="page-title">运行日志</div>
+            <div class="page-sub">RUNTIME LOGS</div>
+          </div>
+          <div class="section-heading">
+            <span>实时事件流</span>
+            <div class="log-actions">
+              <button id="btnPauseLogs" class="action-btn subtle">暂停</button>
+              <button id="btnLogFollow" class="action-btn subtle active">跟随</button>
+              <button id="btnClearLogs" class="action-btn">清空</button>
+              <span id="logFollowState" class="log-follow-state tabular">跟随中</span>
+            </div>
+          </div>
+          <div id="logBox" class="log-box tabular"></div>
+        </section>
+      </main>
+    </div>
+
+    <!-- 底部状态栏 -->
+    <footer class="statusbar">
+      <span class="tabular">BISTRO TRAINER v1.2</span>
+      <span id="footerRight" class="tabular">酒馆营业中 · WebView2 GPU</span>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
