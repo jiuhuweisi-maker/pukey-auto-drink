@@ -290,10 +290,13 @@ _COMBO_NEED: Dict[str, int] = {
 # 核心爆发牌：永不因「库存冗余」降分，必须死保。
 _CORE_BURST_CARDS = ("恶魔的祝福", "双杯双饮", "天堂地狱", "呕吐之吻", "叶之吻", "碎杯破局")
 _REDUNDANCY_PENALTY = 40  # 冗余张降分力度（保留分越低越先弃）
-# 透视下查验绝对第一顺位（压过恶醉 0）。
-# 非06路线的冷静也复用这个分值 → 与透视查验同级、满手牌第一时间清掉；
+# 透视下查验第一顺位（压过恶醉 0）。
+# 非06路线的冷静必须**比查验更低**，否则透视开时两者撞 -1000、稳定排序让
+# 靠前的查验先被弃，冷静留在手里 → 几何推算误点时点到它，永久扣上限
+# （实机 01:29：弃了两张查验却留下冷静，随后被打错，上限 45→42）。
 # 06 spam_calm 冷静死保 100（见 _get_keep_score）。
 _PEEK_CHECK_FIRST_SCORE = -1000
+_CALM_POISON_SCORE = -2000  # 非06冷静：绝对第一弃牌顺位，压过透视查验
 
 # 仅送死模式允许覆盖；非送死模式不再按路线压低/抬高，严格走铁律表。
 KEEP_SCORE_BY_MODE: Dict[str, Dict[str, int]] = {
@@ -769,11 +772,11 @@ def _get_keep_score(
     if target_mode == "spam_calm" and "冷静" in name:
         return 100
 
-    # 非06路线：冷静永远扣上限+降醉意（毒药），与「透视查验」同级最高优先弃。
-    # 用 -1000 压过铁律表与续航动态调权，确保满手牌时第一时间扔掉、不占格子。
+    # 非06路线：冷静永远扣上限+降醉意（毒药），绝对最高优先弃。
+    # 用 -2000 压过透视查验(-1000)、恶醉(0)与续航动态调权，确保满手牌第一个扔它。
     # （06 分支已在上面 return 100，不会被这里命中。）
     if "冷静" in name:
-        return _PEEK_CHECK_FIRST_SCORE
+        return _CALM_POISON_SCORE
 
     # 恶醉废牌固定最先弃，不受路线表干扰
     if "恶醉" in name or "宿醉" in name:
@@ -3660,7 +3663,11 @@ def decide_discard_cards(
         name = str(c.get("name", ""))
         canon = _canon_card_name(name) or name
         base = _get_keep_score(name, target_mode, peek_active, you_drunk, you_max)
-        # 透视第一顺位：查验信息增益低，全部优先清掉
+        # 绝对第一顺位：非06路线的冷静（毒药，打错就永久扣上限）。
+        # 必须放在透视查验之前，且分值更低，避免撞车时按手牌顺序把查验先弃掉。
+        if base == _CALM_POISON_SCORE:
+            return (_CALM_POISON_SCORE, 0)
+        # 透视第二顺位：查验信息增益低，全部优先清掉
         if peek_active and "查验" in name:
             return (_PEEK_CHECK_FIRST_SCORE, 0)
         # 透视第二顺位：同名牌超出连招需求的冗余张降分，仅降超出的那几张

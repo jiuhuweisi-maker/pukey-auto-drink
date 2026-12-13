@@ -264,8 +264,13 @@ def hand_slot_xy_all(count: int) -> Optional[List[Tuple[int, int]]]:
 HAND_SLOT_STEP = 0.074
 HAND_FAN_CENTER_BASE = 0.398
 HAND_FAN_CENTER_SHIFT = 0.00575
-HAND_FAN_BASE_Y = 0.71
-HAND_FAN_ARC = 0.018
+# 实机 2026-12-14 误点根因：这里曾用 0.71（y≈852），但唯一实机标定的 1 张种子
+# HAND_SLOT_SEED=(0.398,0.776) → y≈930。0.71 比真实卡心高 0.066H≈79px，
+# 点击落在卡片上沿/重叠缝，配合扇形错位会把相邻牌（冷静/祝福）点反，
+# 实际打出冷静却记成祝福，上限被偷扣 3。
+# 现改回与种子一致的 0.776，弧线只在边缘小幅下沉。
+HAND_FAN_BASE_Y = 0.776
+HAND_FAN_ARC = 0.010
 
 
 def estimated_hand_slot_xy(count: int) -> Optional[List[Tuple[int, int]]]:

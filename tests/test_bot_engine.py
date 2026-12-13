@@ -893,10 +893,10 @@ class TestBotEngine(unittest.TestCase):
             vision.set_ocr_disabled(True)
 
     def test_calm_has_highest_keep_score(self):
-        # 铁律：非06路线冷静=-1000（与透视查验同级最高优先弃）；06 spam_calm 100 死保
-        self.assertEqual(bot_engine._get_keep_score("冷静 Lv.1"), -1000)
+        # 铁律：非06路线冷静=-2000（绝对最高优先弃，压过透视查验-1000）；06 spam_calm 100 死保
+        self.assertEqual(bot_engine._get_keep_score("冷静 Lv.1"), -2000)
         self.assertEqual(bot_engine._get_keep_score("冷静 Lv.1", "spam_calm"), 100)
-        # 普通模式：冷静(-1000) 远比天堂地狱(30) 先弃
+        # 普通模式：冷静(-2000) 远比天堂地狱(30) 先弃
         cards = [
             {"name": "冷静", "pos": (0, 0), "keep": bot_engine._get_keep_score("冷静")},
             {"name": "天堂地狱", "pos": (1, 0), "keep": bot_engine._get_keep_score("天堂地狱")},
@@ -1074,7 +1074,7 @@ class TestBotEngine(unittest.TestCase):
             {"name": "天堂地狱", "pos": (2, 0)},
             {"name": "冷静", "pos": (3, 0)},
         ]
-        # 非06路线：冷静最高优先弃（-1000），第一时间清掉不占格子
+        # 非06路线：冷静最高优先弃（-2000），第一时间清掉不占格子
         win_pick = bot_engine.decide_discard_cards(cards, 1, target_mode="super_win")[0]["name"]
         self.assertEqual(win_pick, "冷静")
         # super_lose：自爆灌穿——纯进攻灌梵牌（错乱之钟）对 05 无用，超限第一顺位清掉；
@@ -2164,7 +2164,7 @@ class TestBotEngine(unittest.TestCase):
     def test_keep_score_iron_law_table(self):
         """弃牌保留分铁律：分越低越先弃，06 冷静唯一例外死保 100。"""
         iron = {
-            "恶醉": 0, "宿醉": 0, "冷静": -1000,
+            "恶醉": 0, "宿醉": 0, "冷静": -2000,
             "天堂地狱": 30, "重置枪一饮": 30,
             "兴奋剂": 45, "恶魔之肝": 45, "碎杯破局": 65,
             "错乱之钟": 75, "恶魔的祝福": 90, "双杯双饮": 95, "呕吐之吻": 95,
@@ -2653,9 +2653,9 @@ class TestBotEngine(unittest.TestCase):
         self.assertTrue(any("终杯宣告" in x and "锁定 77" in x for x in lines), lines)
 
     def test_keep_score_peek_switch_and_calm_first(self):
-        """弃牌微调：非06冷静 -1000 最高优先弃 → 恶醉 0 → 透视查验 5 / 关透视 75。"""
+        """弃牌微调：非06冷静 -2000 绝对最高优先弃 → 透视查验 -1000 → 恶醉 0。"""
         self.assertEqual(bot_engine._get_keep_score("恶醉"), 0)
-        self.assertEqual(bot_engine._get_keep_score("冷静"), -1000)
+        self.assertEqual(bot_engine._get_keep_score("冷静"), -2000)
         self.assertEqual(bot_engine._get_keep_score("查验", peek_active=True), 5)
         self.assertEqual(bot_engine._get_keep_score("查验", peek_active=False), 75)
         self.assertEqual(bot_engine._get_keep_score("冷静", "spam_calm"), 100)
@@ -2668,8 +2668,8 @@ class TestBotEngine(unittest.TestCase):
             ],
             3, "super_win", peek_active=True,
         )
-        # 透视下查验与非06冷静同为最高顺位(-1000)，按手牌顺序：查验先、冷静次；恶醉 0 随后
-        self.assertEqual([c["name"] for c in ordered], ["查验", "冷静", "恶醉"])
+        # 非06冷静(-2000)必须压过透视查验(-1000)：满手牌第一个扔冷静，杜绝它留在手里被误点
+        self.assertEqual([c["name"] for c in ordered], ["冷静", "查验", "恶醉"])
         # 关透视：查验 75 死保，先弃冷静/天堂地狱
         closed = bot_engine.decide_discard_cards(
             [{"name": "查验", "pos": (0, 0)}, {"name": "天堂地狱", "pos": (1, 0)}],
@@ -3043,13 +3043,18 @@ class TestIncrementalPatch(unittest.TestCase):
         mock_drink.assert_not_called()
 
     def test_estimated_hand_slots_use_fan_shape(self):
-        """9 张手牌必须按扇形/弧线取牌面下半部，不能全部写死同一 Y。"""
+        """9 张手牌按扇形/弧线取牌面主体；Y 基准必须对齐实机标定的 1 张种子(0.776)。"""
         pts9 = vision.estimated_hand_slot_xy(9)
         self.assertEqual(len(pts9), 9)
         self.assertTrue(all(pts9[i][0] < pts9[i + 1][0] for i in range(8)))
         self.assertNotEqual(pts9[0][1], pts9[4][1])
         self.assertLess(pts9[4][1], pts9[0][1])  # 中间牌更高，边缘略低
-        self.assertTrue(all(vision.REF_H * 0.68 < y < vision.REF_H * 0.75 for _, y in pts9))
+        # 实机 01:29 误点根因：旧基准 0.71 比种子 0.776 高 79px，点在卡牌上沿/缝隙 →
+        # 把相邻「冷静」当成「祝福」点掉。现基准必须与种子一致，落在卡片主体。
+        seed_y = vision.HAND_SLOT_SEED[1][0][1] * vision.REF_H
+        self.assertAlmostEqual(vision.HAND_FAN_BASE_Y, 0.776, places=3)
+        self.assertTrue(all(abs(y - seed_y) < vision.REF_H * 0.03 for _, y in pts9),
+                        "推算 Y 必须贴近实机标定种子，禁止偏移到卡牌上沿")
 
 
 class TestV2V3SafetyAndStrategy(unittest.TestCase):
@@ -3119,9 +3124,9 @@ class TestV2V3SafetyAndStrategy(unittest.TestCase):
         # 低醉意(<60%) → 低分先弃；高醉意(>=70%) → 拉高仅次碎杯
         self.assertEqual(bot_engine._survival_keep_score(20, 41), 3)
         self.assertEqual(bot_engine._survival_keep_score(29, 41), 60)
-        # 冷静改为固定 -1000 最高优先弃，不再随醉酒度动态调权
-        self.assertEqual(bot_engine._get_keep_score("冷静", "super_win", you_drunk=20, you_max=41), -1000)
-        self.assertEqual(bot_engine._get_keep_score("冷静", "super_win", you_drunk=35, you_max=41), -1000)
+        # 冷静改为固定 -2000 绝对最高优先弃，不再随醉酒度动态调权
+        self.assertEqual(bot_engine._get_keep_score("冷静", "super_win", you_drunk=20, you_max=41), -2000)
+        self.assertEqual(bot_engine._get_keep_score("冷静", "super_win", you_drunk=35, you_max=41), -2000)
         self.assertLess(bot_engine._get_keep_score("冷静", "super_win", you_drunk=35, you_max=41),
                         bot_engine._get_keep_score("碎杯破局", "super_win"))
         # 06 路线冷静仍死保 100
@@ -3298,7 +3303,7 @@ class TestV4IncrementalPatches(unittest.TestCase):
 
     # ---------- 补丁1：透视弃牌优先级 ----------
     def test_peek_discard_check_first(self):
-        """透视下查验与非06冷静同为第一顺位（-1000），压过恶醉/核心件。"""
+        """非06冷静(-2000)压过透视查验(-1000)与恶醉(0)，第一时间清掉。"""
         cards = [
             {"name": "查验", "pos": (0, 0)},
             {"name": "恶醉", "pos": (1, 0)},
@@ -3306,7 +3311,7 @@ class TestV4IncrementalPatches(unittest.TestCase):
             {"name": "双杯双饮", "pos": (3, 0)},
         ]
         out = bot_engine.decide_discard_cards(cards, 2, "super_win", peek_active=True)
-        self.assertEqual([c["name"] for c in out], ["查验", "冷静"])
+        self.assertEqual([c["name"] for c in out], ["冷静", "查验"])
 
     def test_peek_discard_redundant_clock_dropped(self):
         """透视下错乱之钟 3 张（需求 2）：第 3 张冗余降分，先于第 1/2 张被弃；核心牌保留。"""
@@ -4301,6 +4306,28 @@ class TestCalmWhitelist(unittest.TestCase):
         for mode in ("super_win", "normal_win", "fast_lose", "super_lose"):
             picked = bot_engine.decide_discard_cards(cards, 1, target_mode=mode)[0]["name"]
             self.assertEqual(picked, "冷静", "%s 路线应首选弃冷静" % mode)
+
+    def test_calm_discarded_before_peek_check_real_frame(self):
+        """实机 01:29 场景：9张含冷静+3查验，透视开弃2张，必须先弃冷静。
+
+        旧代码冷静与透视查验同为 -1000，稳定排序让靠前的查验先弃，
+        冷静留在手里 → 几何推算误点到它 → 上限被偷扣 3。
+        """
+        cards = [
+            {"name": "错乱之钟", "pos": (200, 850)},
+            {"name": "双杯双饮", "pos": (300, 850)},
+            {"name": "查验", "pos": (400, 850)},
+            {"name": "恶魔的祝福", "pos": (500, 850)},
+            {"name": "查验", "pos": (600, 850)},
+            {"name": "天堂地狱", "pos": (700, 850)},
+            {"name": "查验", "pos": (800, 850)},
+            {"name": "天堂地狱", "pos": (900, 850)},
+            {"name": "冷静", "pos": (1000, 850)},
+        ]
+        picked = bot_engine.decide_discard_cards(
+            cards, 2, target_mode="super_win", peek_active=True
+        )
+        self.assertEqual(picked[0]["name"], "冷静", "冷静必须第一个被弃，不能留在手里被误点")
 
     def test_calm_protected_in_spam_calm_discard(self):
         """06 路线：冷静死保，无论透视开关都不被弃。"""
