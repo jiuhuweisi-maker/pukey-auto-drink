@@ -3873,6 +3873,53 @@ class TestClickStormSafety(unittest.TestCase):
         click.assert_not_called()
 
 
+class TestStrictSuperComboLanding(unittest.TestCase):
+    """严格超醉：必须按「整套连招」判断能否超醉，而不是单杯 max_deg。"""
+
+    def setUp(self):
+        self._orig = bot_engine.strict_super_drunk
+        bot_engine.strict_super_drunk = True
+
+    def tearDown(self):
+        bot_engine.strict_super_drunk = self._orig
+
+    @staticmethod
+    def _cards(names):
+        return [
+            {"name": n, "req": 2, "pos": (100 + i * 10, 900), "can_select": True}
+            for i, n in enumerate(names)
+        ]
+
+    def test_chaos_clock_played_when_combo_reaches_super(self):
+        """实机 15:58：梵 77/78、杯 [9,9,-3]、有错乱之钟 → 77+9+9=95 必须出手。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 9, 1: -3, 2: 9}
+        cards = self._cards(["天堂地狱", "重置一饮", "错乱之钟", "双杯双饮"])
+        act, card = bot_engine.decide_duel_card_action(
+            cards, 13, 47, 77, 78, st, "super_win", peek_active=True
+        )
+        self.assertEqual((act, card["name"]), ("use_card", "错乱之钟"))
+        self.assertTrue(st.chaos_clock_active)
+
+    def test_double_drink_blocked_when_landing_in_heal_zone(self):
+        """只有双杯双饮时 77+9=86 落进 78~88 回血区 → 不能打，宁可喝 1° 等牌。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 9, 1: -3, 2: 9}
+        cards = self._cards(["天堂地狱", "重置一饮", "双杯双饮"])
+        act, _ = bot_engine.decide_duel_card_action(
+            cards, 13, 47, 77, 78, st, "super_win", peek_active=True
+        )
+        self.assertEqual(act, "click_duel")
+
+    def test_combo_landing_max_splits_chaos_and_double(self):
+        self.assertEqual(
+            bot_engine.combo_landing_max([{"name": "错乱之钟"}], 77, 78, [9, 9, -3]), 95
+        )
+        self.assertEqual(
+            bot_engine.combo_landing_max([{"name": "双杯双饮"}], 77, 78, [9, 9, -3]), 86
+        )
+
+
 class TestFifthEndingSelfBurst(unittest.TestCase):
     """05 甜心已死（自爆灌穿）三阶段运营回归。"""
 

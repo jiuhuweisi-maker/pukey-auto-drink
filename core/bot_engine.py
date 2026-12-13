@@ -1158,6 +1158,39 @@ def combo_can_reach_super(
     return int(femme_drunk) + combo_max_increment(hand, degs) >= super_kill_target(femme_max)
 
 
+def combo_landing_max(
+    hand: List[dict], femme_drunk: int, femme_max: int, degs: List[int]
+) -> int:
+    """按**具体牌型**估算本回合能给梵造成的最高真实落点（严格模式判定用）。
+
+    与 `combo_max_increment` 的粗略上界不同，这里区分「梵喝几杯」：
+      - 单杯灌（无灌酒牌）：只有一杯落到梵身上；
+      - 错乱之钟：梵连喝两杯 → 最高杯 + 次高杯；
+      - 双杯双饮：自己喝掉两杯，梵只喝剩下的那杯（最高杯）。
+    实机 15:58：梵 77/78、杯 [9,9,-3]、手里有错乱之钟 → 77+9+9=95 可超醉；
+    而同一手若只有双杯双饮 → 77+9=86 进不了超醉线，不能算「可达」。
+    """
+    d = sorted((int(x) for x in (degs or []) if x is not None), reverse=True)
+    if not d:
+        return int(femme_drunk)
+    names = [str(c.get("name", "")) for c in (hand or [])]
+    base = d[0]
+    if any(_match_card_name(n, ("天堂地狱",)) for n in names):
+        base = max(base, 9)
+    if any(_match_card_name(n, ("恶魔的祝福",)) for n in names):
+        base = max(base, d[0] * 2)
+    if has_active_rule("三倍", "triple"):
+        base = max(base, d[0] * 3)
+
+    best = int(femme_drunk) + base  # 单杯灌 / 双杯双饮（梵只喝剩下那杯）
+    if len(d) >= 2 and any(
+        _match_card_name(n, ("错乱之钟",)) for n in names
+    ):
+        # 错乱之钟：梵连喝两杯（高杯 + 次高杯）
+        best = max(best, int(femme_drunk) + base + d[1])
+    return best
+
+
 def plan_combo_precheck(
     hand: List[dict],
     degs: List[int],
@@ -3017,9 +3050,19 @@ def decide_duel_card_action(
     # 会进 [max, max+10] 回血/普通胜利区 → 零出牌，喝 1° 拖过本回合，绝不交进攻牌强灌。
     terminal = has_active_rule("终杯宣告")
     strict_forbidden = bool(strict_super_drunk)
-    terminal_stall = (terminal or strict_forbidden) and (
-        femme_cur + max_deg < super_kill_target(femme_max)
-    ) and any(feed_in_heal_zone(femme_cur, d, femme_max) for d in degs if d > 0)
+    # 关键：判断「能不能停手」必须按**整套连招**的增量，而不是单杯 max_deg。
+    # 实机 15:58：梵 77/78、杯 [9,9,-3]、手里有天堂地狱+错乱之钟/双杯双饮，
+    # 连招 77+9+9=95 >= 89 明明能超醉，却被「77+9=86<89」误判成没必杀 → 零出牌错失。
+    combo_reach = (
+        combo_landing_max(scanned_cards, femme_cur, femme_max, degs)
+        >= super_kill_target(femme_max)
+    )
+    terminal_stall = (
+        (terminal or strict_forbidden)
+        and not combo_reach
+        and (femme_cur + max_deg < super_kill_target(femme_max))
+        and any(feed_in_heal_zone(femme_cur, d, femme_max) for d in degs if d > 0)
+    )
     if terminal_stall:
         usable = [
             c for c in usable
@@ -3028,8 +3071,11 @@ def decide_duel_card_action(
                 ("恶魔的祝福", "天堂地狱", "双杯双饮", "呕吐之吻", "叶之吻", "错乱之钟"),
             )
         ]
-        log("    [终杯宣告] 喂酒会落进回血区(%d~%d)且无超醉必杀 → 零出牌，喝1°拖回合"
-            % (femme_max, femme_max + 10))
+        _tag = "终杯宣告" if terminal else "严格超醉"
+        log("    [%s] 整套连招也够不到 max+11，喂酒会落进回血区(%d~%d) → 零出牌，喝1°拖回合"
+            % (_tag, femme_max, femme_max + 10))
+    elif (terminal or strict_forbidden) and combo_reach:
+        log("    [严格超醉] 单杯破不了 max+11，但整套连招可达 → 不停手，按连招出手")
 
     # ===== 0. 送死模式：只留自爆件 =====
     if send_death:
@@ -3191,7 +3237,11 @@ def decide_duel_card_action(
 
     # 4b~4d 爆发件铁律：基础桌(最高<8)和负数水都不浪费双杯/错乱/呕吐；
     # 先靠祝福或天堂地狱造出 >=8° 高酒，或关透视时先查验开视野。
-    burst_ok = not basic_table and not negative_water and not blind_cups
+    # 负数水只说明「有一杯回血水」，不代表不能拿另外的高杯打连招。
+    # 实机 15:58：桌面 [9,9,-3] 被「negative_water=True」一刀切封死所有爆发件，
+    # 结果连 77+9+9=95 的必杀都打不出去。只要还剩一杯够狠(>=5)就放行。
+    combo_high = any(d >= 8 for d in degs)
+    burst_ok = (not basic_table) and (not negative_water or combo_high) and (not blind_cups)
     kill = kill_target(femme_max, target_mode)
     # 超醉控血回合：即使能普通斩杀，只要落点不是 <=max-1 或 >=max+11 就不出手
     ctl_ok = (super_control_allows(femme_cur, max_deg, femme_max)
@@ -3205,11 +3255,18 @@ def decide_duel_card_action(
         state.vomit_kiss_active = True
         return ("use_card", c)
 
-    # 4c 双杯双饮：喝最低两杯不死，且有一杯够狠或能灌满梵
+    # 4c 双杯双饮：自己喝两杯、剩下那杯归梵。
+    # 严格超醉/终杯宣告下，「剩下那杯」必须让梵直接超醉(>=max+11)或安全(<max)，
+    # 否则会把梵喂进 [max,max+10] 普通胜区 —— 实机 15:58 就是这里抢先出手，
+    # 抢掉了本来能 77+9+9=95 超醉的错乱之钟。
     c = pick("双杯双饮")
     if c is not None and burst_ok and ctl_ok and len(degs) >= 3:
-        if self_drink_safe(you_cur, degs[0] + degs[1], you_max) and (
-            degs[2] >= 5 or femme_cur + degs[2] >= kill
+        feed_one = femme_cur + degs[2]
+        strict_ok = (not (terminal or strict_forbidden)) or (
+            feed_one >= super_kill_target(femme_max) or feed_one <= femme_max - 1
+        )
+        if strict_ok and self_drink_safe(you_cur, degs[0] + degs[1], you_max) and (
+            degs[2] >= 5 or feed_one >= kill
         ):
             state.double_drink_active = True
             return ("use_card", c)
