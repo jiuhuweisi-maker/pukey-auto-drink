@@ -12,6 +12,7 @@ __pycache__/
 # ---- 打包产物（PyInstaller）----
 build/
 dist/
+release/
 *.spec
 *.manifest
 

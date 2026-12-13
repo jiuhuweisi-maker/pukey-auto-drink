@@ -56,6 +56,9 @@
 
 **你需要**：Windows 10/11、Python 3.12、窗口化运行的游戏（16:9，按 1920×1199 参考系自动缩放）。
 
+> **不想装 Python？** 直接下 [Releases](../../releases) 里的 `BistroTrainer-*-win64.zip`，
+> 解压后双击 `PukeyTrainer\PukeyTrainer.exe` 即可（`_internal` 文件夹必须与 exe 同级，别删）。
+
 ```bash
 # 1. 建环境、装依赖
 python -m venv .venv
