@@ -698,14 +698,22 @@ class TestBotEngine(unittest.TestCase):
         self.assertEqual(act2, "click_duel")
 
     def test_super_lose_question_cups_picks_blessed_bomb(self):
+        """真有能一口灌穿的杯才喝它；炸不了就留着，绝不提前消耗祝福。"""
         state = bot_engine.RoundState()
         state.blessed_cup_idx = 2
-        state.checked_cups = {0: 1, 1: 2, 2: 9}
-        self.assertEqual(bot_engine.decide_question_cups(state, 5, 29, target_mode="super_lose"), [2])
-        # 无祝福记录时退回最高度杯自爆
-        state2 = bot_engine.RoundState()
-        state2.checked_cups = {0: 1, 1: 7, 2: 3}
-        self.assertEqual(bot_engine.decide_question_cups(state2, 5, 29, target_mode="super_lose"), [1])
+        state.checked_cups = {0: 1, 1: 2, 2: 15}
+        self.assertEqual(bot_engine.decide_question_cups(state, 40, 42, target_mode="super_lose"), [2])
+
+        # 祝福杯只有 9°（40-9=31 > 上限-1）→ 永远炸不了，喝最小杯降档等待
+        st2 = bot_engine.RoundState()
+        st2.blessed_cup_idx = 2
+        st2.checked_cups = {0: 1, 1: 2, 2: 9}
+        self.assertEqual(bot_engine.decide_question_cups(st2, 5, 29, target_mode="super_lose"), [0])
+
+        # 无祝福、最高才 7° → 同样降档，不把 7° 当炸杯乱喝
+        st3 = bot_engine.RoundState()
+        st3.checked_cups = {0: 1, 1: 7, 2: 3}
+        self.assertEqual(bot_engine.decide_question_cups(st3, 5, 29, target_mode="super_lose"), [0])
 
     def test_spam_calm_prefers_calm_and_skips_bless(self):
         state = bot_engine.RoundState()
@@ -3722,6 +3730,28 @@ class TestClickStormSafety(unittest.TestCase):
         picked = bot_engine.decide_question_cups(st, 39, 42, target_mode="super_lose")
         self.assertTrue(picked)
         self.assertEqual(st.checked_cups[picked[0]], 1, "只能喝 1° 杯，喝 5° 会落进 42~52 禁区")
+
+    def test_self_bomb_cup_available_threshold(self):
+        """自爆杯门槛：单杯 >=12°（从上限-1 起跳才够 +11）；祝福叠 2 次也算。"""
+        self.assertFalse(bot_engine.self_bomb_cup_available([1, 5, 5]))
+        self.assertTrue(bot_engine.self_bomb_cup_available([1, 5, 12]))
+        self.assertFalse(bot_engine.self_bomb_cup_available([], 0))
+        self.assertTrue(bot_engine.self_bomb_cup_available([], 2))
+
+    def test_super_lose_no_bomb_never_approaches_limit(self):
+        """硬约束：没有自爆杯时只喝最小杯，绝不把自己垫到 41/42 必死边缘。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 5, 1: 1, 2: 1}
+        picked = bot_engine.decide_question_cups(st, 30, 42, target_mode="super_lose")
+        self.assertEqual(st.checked_cups[picked[0]], 1, "无炸杯只能喝 1° 杯降档等待")
+        self.assertLessEqual(30 + st.checked_cups[picked[0]], 42 - 1, "必须留出下回合余量")
+
+    def test_super_lose_with_bomb_allows_padding_toward_limit(self):
+        """有真自爆杯(>=12°)时才允许往上限垫。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 12, 1: 1, 2: 1}
+        picked = bot_engine.decide_question_cups(st, 28, 42, target_mode="super_lose")
+        self.assertEqual(st.checked_cups[picked[0]], 12, "有炸杯就该往上限垫，而不是继续喝 1°")
 
     def test_discard_confirm_click_uses_screen_coordinates(self):
         """回归（14:43）：确认必须按屏幕坐标点击。

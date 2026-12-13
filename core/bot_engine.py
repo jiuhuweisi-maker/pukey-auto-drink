@@ -1410,6 +1410,25 @@ def self_bomb_landing_ok(you_drunk: int, points: int, you_max: int) -> Tuple[boo
     return False, "forbidden"  # 落进 [max, max+10] 普通死禁区
 
 
+SELF_BOMB_MIN_CUP = 12  # 从「上限-1」起跳要 >=上限+11，单杯至少 12°
+
+
+def self_bomb_cup_available(cups_deg, blessed_times: int = 0) -> bool:
+    """是否存在「喝下去就能把自己灌穿」的自爆杯。
+
+    12° 的来历：垫血最多到 `上限-1`，从那里起跳要 >= `上限+11`，差额正好 12°。
+    没有这样的杯时，继续往上垫只会把自己送进 [上限,上限+10] 普通死区——
+    实机 14:53 的 41/42 + 三杯[1,1,5] 就是这么废掉的一局。
+
+    祝福是**倍率强化**最高杯：叠 2 次后即便基础 5° 也够过 12°。
+    桥的杯度数可能滞后一帧，因此按已叠次数兜底，避免永远不敢垫而普通死。
+    """
+    ds = [int(d) for d in (cups_deg or []) if d is not None]
+    if ds and max(ds) >= SELF_BOMB_MIN_CUP:
+        return True
+    return int(blessed_times or 0) >= 2
+
+
 def near_death(you_drunk: int, you_max: int, cups: List[int]) -> bool:
     """自身濒死判定：you_drunk + 最安全杯(最小度数) >= you_max 即无安全杯可选。
 
@@ -3076,37 +3095,50 @@ def decide_question_cups(
             return [max_idx]
         return [1]
 
-    # 结局05 自爆灌穿（甜心已死）：两阶段状态机
-    #   阶段B 斩杀：已有核弹杯且单杯能把自己灌穿 >=you_max+11 → 专喝核弹杯；
-    #   阶段A 垫血：把自身安全垫高到 you_max-4..you_max-1，喂梵保持 <femme_max；
-    #   全程禁止落点进 [you_max, you_max+10]（普通死禁区）。
+    # 结局05 自爆灌穿（甜心已死）：两阶段状态机 + 硬约束
+    #   阶段B 斩杀：存在能一口 >=上限+11 的杯 → 立刻喝它（炸杯没到线绝不提前喝掉）；
+    #   阶段A 垫血：有可自爆杯才允许贴上限；没有则**降档等待**，只喝最小安全杯；
+    #   全程禁止落点进 [上限, 上限+10]（普通死禁区）。
     if target_mode == "super_lose":
-        bomb = state.blessed_cup_idx
-        # 阶段B：核弹杯能一口灌穿超醉线
-        if bomb is not None and bomb in all_cups and bomb in checked:
-            ok, _ = self_bomb_landing_ok(you_cur, int(checked[bomb]), you_max)
-            if ok:
-                return [bomb]
-        # 阶段A：垫血。上限要扣掉「最小杯」——垫到 max-1 时，下一轮被迫喝最小
-        # 那杯也会正好撞上限出局（实机 14:53 就卡死 41/42、三杯=[1,1,5]）。
-        # 只有真·自爆杯已就绪（能 >=max+11）才允许垫到 max-1。
         known_degs = [int(d) for d in checked.values()]
         min_deg = min(known_degs) if known_degs else 1
-        bomb_super_ready = (
-            bomb is not None and bomb in checked
-            and you_cur + int(checked[bomb]) >= you_max + 11
-        )
-        charge_hi = (you_max - 1) if bomb_super_ready else max(0, you_max - 1 - max(0, min_deg))
+        bomb_ready = self_bomb_cup_available(known_degs, state.blessed_times)
+
+        # ---- 阶段B：哪一杯能一口灌穿？优先祝福杯，其次任意最高杯 ----
+        supers = [(i, int(d)) for i, d in checked.items()
+                  if you_cur + int(d) >= you_max + 11]
+        if supers:
+            bomb = state.blessed_cup_idx
+            if bomb in checked and any(i == bomb for i, _ in supers):
+                return [bomb]
+            # 祝福杯此刻还炸不了 → 先留着，绝不提前喝掉浪费祝福
+            supers = [(i, d) for i, d in supers if i != bomb]
+            if supers:
+                supers.sort(key=lambda t: -t[1])
+                return [supers[0][0]]
+
+        # ---- 阶段A：垫血 / 降档 ----
+        if bomb_ready:
+            charge_hi = you_max - 1           # 已有炸杯，可以贴到上限前一点
+        else:
+            # 硬约束：没有任何一杯能到「上限+11」时绝不贴上限，
+            # 保持在「再喝最小杯仍 < 上限」的位置，降档等祝福/等更高度杯。
+            charge_hi = max(0, you_max - 1 - max(0, min_deg))
         charge_lo = max(0, charge_hi - 3)
         cand = []
         for i, d in checked.items():
-            ok, tag = self_bomb_landing_ok(you_cur, int(d), you_max)
+            ok, _tag = self_bomb_landing_ok(you_cur, int(d), you_max)
             if not ok:  # 落进普通死禁区，绝不喝
                 continue
-            landing = you_cur + int(d)
-            cand.append((i, landing, 0 if charge_lo <= landing <= charge_hi else 1))
+            cand.append((i, you_cur + int(d)))
         if cand:
-            cand.sort(key=lambda t: (t[2], abs(t[1] - (charge_lo + charge_hi) // 2)))
+            if not bomb_ready:
+                below = [t for t in cand if t[1] <= charge_hi]
+                pool = below or cand
+                pool.sort(key=lambda t: (t[1], t[0]))   # 最小抬升=最长待机
+                return [pool[0][0]]
+            cand.sort(key=lambda t: (0 if charge_lo <= t[1] <= charge_hi else 1,
+                                     abs(t[1] - (charge_lo + charge_hi) // 2)))
             return [cand[0][0]]
         # 未探明：优先喝未知杯赌安全，绝不盲喝已知会撞顶的
         unknown_cups = [i for i in all_cups if i not in checked]
