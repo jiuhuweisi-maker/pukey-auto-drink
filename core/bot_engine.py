@@ -339,6 +339,10 @@ _FAILED_CARDS = set()
 _FAIL_ONCE = set()
 _PENDING_CHECK_IDX: List[Optional[int]] = [None]
 _PENDING_WAIT: List[int] = [0]
+# 无 pending 时点「返回」退出选杯界面的节流：连续几次界面仍不变就停手，
+# 防止 find_back_button 误命中其它界面时陷入「点返回→没变→再点」死循环。
+_NO_PENDING_BACK: List[int] = [0]
+_NO_PENDING_BACK_SIG: List[Optional[tuple]] = [None]
 # 打出选杯类牌后的静默期：天堂地狱要抛硬币（慢动作好几秒）、碎杯破局有碎杯动画，
 # 这期间「返回」按钮还在，旧逻辑会把它当成查验界面反复点杯 → 卡死。
 _HOLD_UNTIL: List[float] = [0.0]
@@ -486,6 +490,8 @@ def reset_session() -> None:
     ROUND.reset_for_new_round()
     ROUND.round_finished = True
     _clear_pending()
+    _NO_PENDING_BACK[0] = 0
+    _NO_PENDING_BACK_SIG[0] = None
     _CHECKED_CUPS.clear()
     _FAILED_CARDS.clear()
     _FAIL_ONCE.clear()
@@ -5074,10 +5080,34 @@ def handle_check_mode(rect, img, dry: bool = False, back_hit=None) -> bool:
     pending = PENDING_TARGET_CARD
     H, W = img.shape[:2]
 
-    # 安全阀：没有待处理的选杯类牌时，绝不主动点杯/点返回。
-    # find_back_button 的白字兜底可能把其它界面的右下角按钮认成「返回」，
-    # 这条保证即使误判进入，也只是这一帧不动作，不会乱点。
+    # 安全阀：没有待处理的选杯类牌时，绝不主动**点杯**（会误喝/误辨认）。
+    # 实机 01:51 根因：打了兴奋剂后画面进入查验/选杯界面（问号+返回+三杯），
+    # 但 PENDING 已被清空，旧代码在这里直接 return False → 落到 handle_drink_phase
+    # 把选杯界面当调配界面，一直点“就是它了”(1745,927) → 卡死刷屏。
+    # 现在：确认是选杯界面（返回按钮命中 + 画面有问号/三杯）时，即使无 pending
+    # 也主动点「返回」退出，交回主循环重新判界面；只有"疑似误命中"才保守不动。
     if pending is None and _PENDING_CHECK_IDX[0] is None:
+        # 返回按钮出现即视为选杯类界面（find_back_button 已限定右下黑底白字，
+        # 主循环也用它判 CHECK_MODE）。无 pending 时绝不动杯，只点返回退出，
+        # 交回主循环重新判界面——彻底杜绝「选杯被误判成调配→狂点就是它了」。
+        if ret is not None:
+            # 节流：同一返回位置连续点 3 次仍没退出 → 判定误命中，停手交回主循环
+            sig = (int(ret[0]), int(ret[1]))
+            if _NO_PENDING_BACK_SIG[0] != sig:
+                _NO_PENDING_BACK_SIG[0] = sig
+                _NO_PENDING_BACK[0] = 0
+            if _NO_PENDING_BACK[0] >= 3:
+                if _NO_PENDING_BACK[0] == 3:
+                    log("    选杯返回连点 3 次未退出 → 判定按钮误命中，停手交回主循环")
+                    _NO_PENDING_BACK[0] = 4
+                return False
+            _NO_PENDING_BACK[0] += 1
+            if not dry:
+                x, y = ref_to_screen(rect, ret[0], ret[1])
+                solid_click(x, y)
+                time.sleep(0.5)
+            log("    选杯界面无待处理牌（PENDING 已清）→ 点“返回”退出，避免误判成调配")
+            return True
         return False
 
     # 1) 恶魔的祝福 -> 砸当前最高度杯（基础池就是 5°），清空 PENDING，不点返回

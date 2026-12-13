@@ -4355,5 +4355,49 @@ class TestCalmWhitelist(unittest.TestCase):
             self.assertEqual((act, card), ("click_duel", None), mode)
 
 
+class TestCheckModeNoPending(unittest.TestCase):
+    """无待处理牌但画面停在选杯界面：必须点返回退出，不能被误判成调配界面。"""
+
+    def setUp(self):
+        bot_engine.reset_session()
+        bot_engine.PENDING_TARGET_CARD = None
+        bot_engine._NO_PENDING_BACK[0] = 0
+        bot_engine._NO_PENDING_BACK_SIG[0] = None
+
+    def tearDown(self):
+        bot_engine.reset_session()
+
+    def test_no_pending_back_button_exits_check_screen(self):
+        """实机 01:51：兴奋剂后停在查验界面(问号+返回+三杯)，PENDING 已清。"""
+        rect = {"left": 0, "top": 0, "width": 1920, "height": 1199}
+        img = np.zeros((1199, 1920, 3), dtype=np.uint8)
+        back = (1622, 941, 0.5)  # 实机白字兜底命中的返回按钮
+        with patch.object(bot_engine, "solid_click") as mock_click, \
+                patch.object(bot_engine, "ref_to_screen", side_effect=lambda r, x, y: (x, y)):
+            result = bot_engine.handle_check_mode(rect, img, dry=False, back_hit=back)
+        self.assertTrue(result, "应消费该帧并点返回退出，而非返回 False 落到调配分支")
+        mock_click.assert_called_once()
+
+    def test_no_pending_back_throttled_after_three(self):
+        """返回按钮误命中其它界面时，连点 3 次仍无效就停手，防死循环。"""
+        rect = {"left": 0, "top": 0, "width": 1920, "height": 1199}
+        img = np.zeros((1199, 1920, 3), dtype=np.uint8)
+        back = (1622, 941, 0.5)
+        with patch.object(bot_engine, "solid_click"), \
+                patch.object(bot_engine, "ref_to_screen", side_effect=lambda r, x, y: (x, y)):
+            results = [
+                bot_engine.handle_check_mode(rect, img, dry=False, back_hit=back)
+                for _ in range(4)
+            ]
+        self.assertEqual(results, [True, True, True, False],
+                         "第 4 次应停手，避免误命中时无限点返回")
+
+    def test_no_back_button_still_returns_false(self):
+        """真没有返回按钮时保持保守：返回 False 交回主循环。"""
+        rect = {"left": 0, "top": 0, "width": 1920, "height": 1199}
+        img = np.zeros((1199, 1920, 3), dtype=np.uint8)
+        self.assertFalse(bot_engine.handle_check_mode(rect, img, dry=True, back_hit=None))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
