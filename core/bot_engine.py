@@ -4991,6 +4991,10 @@ def handle_question_cups(
         time.sleep(0.12)
         for idx in chosen:
             px, py = QUESTION_CUPS[idx]
+            sx, sy = ref_to_screen(rect, px, py)
+            diag("cup_click", idx=idx, mode=mode,
+                 point_ref="%d,%d" % (px, py), point_screen="%d,%d" % (sx, sy),
+                 cups=ROUND.checked_cups, picked=sorted(ROUND.picked_cups))
             click_ref(rect, px, py)
             ROUND.picked_cups.add(idx)
             time.sleep(gap)
@@ -5001,7 +5005,8 @@ def handle_question_cups(
     else:
         time.sleep(0.6)
 
-    # 判断是否真的推进了：回到对决界面 = 成功
+    # 判断是否真的推进：① 已回到对决界面；② 或「选吧」选杯界面已消失。
+    # 旧逻辑只认①，喝酒动画没播完就误判失败 → 反复重点同一杯（实机 18:45 死循环）。
     try:
         im_after = to_ref(grab(rect))
     except Exception:
@@ -5010,7 +5015,11 @@ def handle_question_cups(
         im_after is not None
         and find_button(im_after, "duel_button.png", ["对决"], 0.8) is not None
     )
-    if back_to_duel:
+    still_cup_ui = (
+        im_after is not None
+        and find_button(im_after, "choose_button.png", ["选吧"], 0.8) is not None
+    )
+    if back_to_duel or (im_after is not None and not still_cup_ui):
         log("    问号界面：喝酒动画结束，已回到对决界面")
         _clear_pending()
         _CHECKED_CUPS.clear()
@@ -5026,7 +5035,7 @@ def handle_question_cups(
         _LAST_QUESTION_TS[0] = time.time()
         return True
 
-    # 还停在选杯界面 = 刚才那下没点中（或双杯还差一杯）→ 换一杯重试，最多 3 次
+    # 还停在选杯界面 = 刚才那下没点中 → **真的去点替代杯**，最多 3 次
     retry = int(_QUESTION_RETRY[0])
     if retry < 3:
         alts = [i for i in (0, 1, 2) if i not in ROUND.picked_cups]
@@ -5038,18 +5047,13 @@ def handle_question_cups(
             "    ★ 点杯未生效（界面仍在）→ 第 %d 次重试，改点第 %d 杯"
             % (retry + 1, alt + 1)
         )
-        # 已选够却还没推进 = 这一轮点击无效。绝不再补点第二/第三杯，
-        # 而是清空重来，下一帧只点 1 杯（修掉实机 21:22:21 的 3/1 残留）。
-        if len(ROUND.picked_cups) >= need_n:
-            ROUND.picked_cups.clear()
-            _QUESTION_RETRY[0] = retry + 1
-            log("    ★ 已选够 %d 杯但界面未推进 → 清空重选，下一帧只点 1 杯（绝不补位）" % need_n)
-            _idle_sleep(0.25)
-            return True
+        # 关键：旧实现在「已选够」时只 clear + return，从不真正点替代杯，
+        # 于是下一帧又点回同一个空坐标 → 无限循环（实机 18:45）。
+        ROUND.picked_cups.clear()
+        ROUND.picked_cups.add(alt)
         focus_game_window(rect)
         _idle_sleep(0.25)
         click_ref(rect, QUESTION_CUPS[alt][0], QUESTION_CUPS[alt][1])
-        ROUND.picked_cups.add(alt)
         _LAST_CUP_CLICK_TS[0] = time.time()
         return True
 

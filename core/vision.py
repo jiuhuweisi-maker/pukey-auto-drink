@@ -31,6 +31,40 @@ try:
 except ImportError:
     win32gui = win32con = win32console = win32process = None
 
+# ---------------------------------------------------------------- DPI 感知
+# 必须最先执行：让输入/截图/窗口矩形统一为**物理像素**。
+# 实机 18:45 根因：进程 DPI-unaware 时输入坐标空间只有 1707x1067（逻辑），
+# 而 ref_to_screen 按客户区 2560x1600 计算 → SetCursorPos(877,1078) 被截断成
+# (877,1066)，杯子一个都点不中，日志一直刷「点杯未生效」。实测：
+#   awareness 前：Set(2000,1400) -> (1706,1066)
+#   awareness 后：Set(2000,1400) -> (2000,1400)
+# 这里**故意不打开**进程级 DPI 感知：一旦开启，控制中心 WebView2 的窗口会
+# 按物理像素创建，150% 缩放下 UI 直接小三分之一。改为在输入层做坐标换算，
+# 截图/窗口矩形仍用物理像素（2560x1600），SetCursorPos 用逻辑像素（1707x1067）。
+DPI_AWARE_APPLIED = False
+_INPUT_SCALE: List[Optional[float]] = [None]
+
+
+def _input_scale() -> float:
+    """物理像素 → 输入坐标（逻辑像素）的换算比例；100% 缩放下恒为 1.0。"""
+    if DPI_AWARE_APPLIED:
+        return 1.0
+    if _INPUT_SCALE[0] is not None:
+        return float(_INPUT_SCALE[0])
+    scale = 1.0
+    try:
+        import win32api
+
+        lw = int(ctypes.windll.user32.GetSystemMetrics(0) or 0)
+        dm = win32api.EnumDisplaySettings(None, win32con.ENUM_CURRENT_SETTINGS)
+        pw = int(getattr(dm, "PelsWidth", 0) or 0)
+        if lw > 0 and pw > lw:
+            scale = lw / float(pw)
+    except Exception:
+        scale = 1.0
+    _INPUT_SCALE[0] = scale
+    return scale
+
 # ---------------------------------------------------------------- 路径与常量
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -619,15 +653,40 @@ def abs_point(rect: dict, px: float, py: float) -> Tuple[int, int]:
     return ref_to_screen(rect, px, py)
 
 
+_INPUT_CLAMP_WARNED = [False]
+
+
 def _set_cursor_pos(x: int, y: int) -> None:
-    """瞬间移动鼠标到指定屏幕坐标，失败时回退 pyautogui。"""
+    """瞬间移动鼠标到指定**物理**屏幕坐标（内部换算成系统输入坐标）。
+
+    实机 18:45 根因：ref_to_screen 产出物理像素(2560x1600)，但进程 DPI-unaware
+    时系统输入空间只有 1707x1067，SetCursorPos(877,1078) 会被截断成 (877,1066)，
+    杯子一个都点不中 → 日志狂刷「点杯未生效」。这里按比例换算一次即可。
+    """
+    scale = _input_scale()
+    tx = int(round(x * scale))
+    ty = int(round(y * scale))
     try:
-        if ctypes.windll.user32.SetCursorPos(int(x), int(y)):
+        if ctypes.windll.user32.SetCursorPos(tx, ty):
+            if not _INPUT_CLAMP_WARNED[0]:
+                try:
+                    import ctypes.wintypes as _wt
+
+                    pt = _wt.POINT()
+                    ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+                    if abs(pt.x - tx) > 2 or abs(pt.y - ty) > 2:
+                        _INPUT_CLAMP_WARNED[0] = True
+                        print(
+                            "[vision] 警告：点击坐标被系统截断 (%d,%d)->(%d,%d)"
+                            % (tx, ty, pt.x, pt.y)
+                        )
+                except Exception:
+                    pass
             return
     except Exception:
         pass
     try:
-        pyautogui.moveTo(x, y, duration=0)
+        pyautogui.moveTo(tx, ty, duration=0)
     except Exception:
         pass
 

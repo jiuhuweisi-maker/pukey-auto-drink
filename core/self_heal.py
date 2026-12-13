@@ -312,7 +312,11 @@ def dump_unknown(img, texts, phase: str) -> Optional[str]:
         os.makedirs(UNKNOWN_DIR, exist_ok=True)
         stamp = time.strftime("%Y%m%d_%H%M%S")
         png = os.path.join(UNKNOWN_DIR, "unknown_%s.png" % stamp)
-        cv2.imwrite(png, img)
+        # 仓库路径含中文时 cv2.imwrite 会静默失败（实机 18:45 留证只剩 .txt 没 .png）
+        ok, buf = cv2.imencode(".png", img)
+        if ok:
+            with open(png, "wb") as f:
+                f.write(buf.tobytes())
         txt = os.path.join(UNKNOWN_DIR, "unknown_%s.txt" % stamp)
         with open(txt, "w", encoding="utf-8") as f:
             f.write("phase: %s\ntime: %s\n\n" % (phase, stamp))
