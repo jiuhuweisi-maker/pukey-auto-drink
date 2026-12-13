@@ -219,13 +219,27 @@ class TestBotEngine(unittest.TestCase):
         self.assertEqual(act, "use_card")
         self.assertEqual(card["name"], "查验")
 
-        # 开启透视后：查验仍会被当作「过牌」先打掉（手牌 3 张，积极出牌策略）
+        # 开启透视后：查验只剩「腾格子」价值，手牌仅 3 张时必须让位给连招
+        # （实机 19:17 两回合都只打查验就进选杯，整套连招被废）
         bot_engine.ROUND.checked_cups = {0: 1, 1: 11, 2: 2}
         act2, card2 = bot_engine.decide_duel_card_action(
             cards, 40, 50, 10, 168, bot_engine.ROUND, target_mode="super_win", peek_active=True
         )
         self.assertEqual(act2, "use_card")
-        self.assertEqual(card2["name"], "查验")
+        self.assertNotEqual(card2["name"], "查验")
+        # 手牌满仓（>=HAND_SOFT_CAP）且本回合连招打不死 → 才用查验清格子
+        full_hand = cards + [
+            {"name": "冷静", "req": 0, "pos": (700, 800), "blacklisted": False},
+            {"name": "兴奋剂", "req": 0, "pos": (750, 800), "blacklisted": False},
+            {"name": "恶魔之肝", "req": 0, "pos": (800, 800), "blacklisted": False},
+            {"name": "重置一饮", "req": 0, "pos": (850, 800), "blacklisted": False},
+            {"name": "查验", "req": 1, "pos": (900, 800), "blacklisted": False},
+        ]
+        act_full, card_full = bot_engine.decide_duel_card_action(
+            full_hand, 40, 50, 10, 168, bot_engine.ROUND, target_mode="super_win", peek_active=True
+        )
+        self.assertEqual(act_full, "use_card")
+        self.assertEqual(card_full["name"], "查验")
         # 查验移除后，才轮到恶魔的祝福（桌上最高 11 度，够高）
         act3, card3 = bot_engine.decide_duel_card_action(
             [c for c in cards if c["name"] != "查验"], 40, 50, 10, 168, bot_engine.ROUND,
@@ -2644,7 +2658,7 @@ class TestBotEngine(unittest.TestCase):
         self.assertEqual(closed[0]["name"], "天堂地狱")
 
     def test_peek_active_dual_branch_check_decision(self):
-        """透视关：优先打查验开视野；透视开且手牌够：查验 5 分可打掉腾格。"""
+        """透视关：优先打查验开视野；透视开：查验只腾格，手牌不满就让位给连招。"""
         bot_engine.reset_session()
         st = bot_engine.RoundState(checked_cups={0: 5, 1: 8, 2: 1})
         cards = [
@@ -2656,12 +2670,13 @@ class TestBotEngine(unittest.TestCase):
             cards, 0, 41, 20, 66, st, "super_win", peek_active=False, coins=999
         )
         self.assertEqual((act, card["name"]), ("use_card", "查验"))
-        # 透视开 + 无诡计税 + 手牌>=3 → 同样可以打掉查验
+        # 透视开 + 手牌仅 3 张（未到上限）→ 查验会白白结束出牌阶段，必须让位
         st2 = bot_engine.RoundState(checked_cups={0: 5, 1: 8, 2: 1})
         act2, card2 = bot_engine.decide_duel_card_action(
             cards, 0, 41, 20, 66, st2, "super_win", peek_active=True, coins=999
         )
-        self.assertEqual((act2, card2["name"]), ("use_card", "查验"))
+        self.assertEqual(act2, "use_card")
+        self.assertNotEqual(card2["name"], "查验")
 
     def test_base_table_and_negative_water_hold_burst_cards(self):
         """[5,5,1] / 天堂地狱赌输变负数水：双杯、错乱、呕吐一律留住。"""
@@ -4150,6 +4165,77 @@ class TestComboChain(unittest.TestCase):
                 st_plan, target_mode="super_win", coins=999,
             )
         self.assertEqual(len(played), bot_engine.COMBO_MAX_CARDS_PER_TURN)
+
+
+class TestRuleMultiplierStrategy(unittest.TestCase):
+    """三倍/双倍规则下的连招估算：倍率漏算会让「能超醉」被判成「打不到」。"""
+
+    def setUp(self):
+        bot_engine.clear_active_rules("test")
+
+    def tearDown(self):
+        bot_engine.clear_active_rules("test")
+
+    def _c(self, name, pos=(300, 900)):
+        return {"name": name, "req": 0, "pos": pos, "can_select": True}
+
+    def test_multiplier_values(self):
+        self.assertEqual(bot_engine.drink_rule_multiplier(), 1)
+        bot_engine.remember_active_rule("三倍")
+        self.assertEqual(bot_engine.drink_rule_multiplier(), 3)
+        bot_engine.clear_active_rules("test")
+        bot_engine.remember_active_rule("双倍")
+        self.assertEqual(bot_engine.drink_rule_multiplier(), 2)
+
+    def test_landing_max_applies_multiplier_after_brew(self):
+        """造出的 9° 炸杯在三倍下是 27 度（旧写法 max(9, 5*3)=15，低估一半）。"""
+        cards = [self._c("天堂地狱"), self._c("双杯双饮")]
+        base = bot_engine.combo_landing_max(cards, 67, 78, [5, 5, 5])
+        self.assertEqual(base, 67 + 9)
+        bot_engine.remember_active_rule("三倍")
+        boosted = bot_engine.combo_landing_max(cards, 67, 78, [5, 5, 5])
+        self.assertEqual(boosted, 67 + 27)
+        self.assertGreaterEqual(boosted, bot_engine.super_kill_target(78))
+
+    def test_triple_flips_branch_c_to_a(self):
+        """实机 19:18：梵 67/78、桌 [5,5,5]、挂三倍、手里 天堂地狱+双杯双饮。"""
+        cards = [self._c("天堂地狱"), self._c("双杯双饮"), self._c("碎杯破局"),
+                 self._c("重置一饮"), self._c("查验")]
+        degs = [5, 5, 5]
+        b1 = bot_engine.super_combo_branch(cards, degs, 22, 54, 67, 78, coins=999,
+                                           strict=True, tax_active=False)[0]
+        self.assertEqual(b1, "C")  # 无三倍：67+9=76 打不到 89
+        bot_engine.remember_active_rule("三倍")
+        b2 = bot_engine.super_combo_branch(cards, degs, 22, 54, 67, 78, coins=999,
+                                           strict=True, tax_active=False)[0]
+        self.assertEqual(b2, "A")  # 三倍：67+27=94 >= 89
+
+    def test_triple_blocks_unsafe_double_drink(self):
+        """三倍下双杯双饮是自己连喝 30 度：30/54 再喝就撞顶，必须否决。"""
+        bot_engine.remember_active_rule("三倍")
+        st = bot_engine.RoundState(checked_cups={0: 5, 1: 5, 2: 5})
+        cards = [self._c("双杯双饮"), self._c("呕吐之吻")]
+        act, card = bot_engine.decide_duel_card_action(
+            cards, 30, 54, 60, 78, st, target_mode="super_win", peek_active=True, coins=999
+        )
+        self.assertFalse(act == "use_card" and card and card["name"] == "双杯双饮")
+
+    def test_check_card_is_terminal_for_combo(self):
+        """查验打完直接进选杯：连招若当它是铺垫会白等一轮「回到对决」。"""
+        self.assertTrue(bot_engine._match_card_name("查验", bot_engine.COMBO_TERMINAL_EXTRA))
+        card = self._c("查验", (300, 900))
+        with patch.object(bot_engine, "click_ref"), \
+                patch.object(bot_engine, "_wait_button_appear"), \
+                patch.object(bot_engine, "to_ref", return_value=np.zeros((10, 10, 3), np.uint8)), \
+                patch.object(bot_engine, "grab", return_value=None), \
+                patch.object(bot_engine, "find_button", return_value=None), \
+                patch.object(bot_engine, "_forget_played_card"), \
+                patch.object(bot_engine, "read_card_detail", return_value=([], None)):
+            ok, terminal = bot_engine._execute_duel_card_once(
+                {"left": 0, "top": 0, "width": 1920, "height": 1080}, card, dry=False
+            )
+        self.assertTrue(ok)
+        self.assertTrue(terminal)
 
 
 if __name__ == "__main__":

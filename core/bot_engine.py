@@ -236,6 +236,9 @@ COMBO_SETUP_CARDS = (
 )
 # 终结牌：点完立刻进入选杯环节（或其自身就是本回合最后一张），必须放在连招最后。
 COMBO_FINISHER_CARDS = ("错乱之钟", "双杯双饮", "呕吐之吻", "叶之吻", "碎杯破局")
+# 额外终结牌：查验看起来是「铺垫/信息牌」，但实机 19:17 验证——打完查验后
+# 直接进选杯喝酒（不会再回对决），连招若把它当铺垫会白等 12s 再中断。
+COMBO_TERMINAL_EXTRA = ("查验",)
 # 单回合连招张数上限：防「点了没生效→无限重打」把一回合拖死。
 COMBO_MAX_CARDS_PER_TURN = 6
 # 每张铺垫牌之后，等动画/点杯交互结算回对决界面的最长等待（秒）。
@@ -1078,6 +1081,21 @@ def self_drink_safe(you_drunk: int, points: int, you_max: int) -> bool:
     return int(you_drunk) + int(points) < int(you_max)
 
 
+def drink_rule_multiplier() -> int:
+    """当前梵谕对「一口酒实际增量」的倍率：三倍=3、双倍/翻倍=2、否则 1。
+
+    实机 19:18：桌 [5,5,5] 且挂「三倍」，一口 5° 实际 +15（你 22→37）。
+    连招估算若不带这个倍率，就会把造好的 9° 炸杯算成 9 度而不是 27 度 →
+    明明能超醉，却被判成「连招打不到超醉线(还差22度)」（分支C）白放过一局。
+    注意：桥/面板读到的杯度是**基数**，倍率只在「喝下去的增量」上生效。
+    """
+    if has_active_rule("三倍", "triple"):
+        return 3
+    if has_active_rule("双倍", "翻倍", "double", "×2", "x2"):
+        return 2
+    return 1
+
+
 def feed_in_heal_zone(femme_drunk: int, points: int, femme_max: int) -> bool:
     """终杯宣告回血区间：femme_max <= 落点 <= femme_max + 10。"""
     landing = int(femme_drunk) + int(points)
@@ -1150,7 +1168,8 @@ def combo_max_increment(hand: List[dict], degs: List[int]) -> int:
     )
     if amp:
         hi = max(hi, 9)  # 造酒后至少 9 度烈酒
-    return int(hi) * (1 + min(2, feed))
+    # 规则倍率必须在造酒之后放大：三倍下 9° 炸杯一口是 27 度，不是 9 度。
+    return int(hi * drink_rule_multiplier()) * (1 + min(2, feed))
 
 
 def combo_can_reach_super(
@@ -1181,15 +1200,17 @@ def combo_landing_max(
         base = max(base, 9)
     if any(_match_card_name(n, ("恶魔的祝福",)) for n in names):
         base = max(base, d[0] * 2)
-    if has_active_rule("三倍", "triple"):
-        base = max(base, d[0] * 3)
+    # 规则倍率在「造酒/翻倍」之后放大：三倍下 9° 炸杯 = 27 度（旧写法
+    # max(base, d[0]*3) 会把造出来的 9° 又算回 15°，低估一半）。
+    mult = drink_rule_multiplier()
+    base = base * mult
 
     best = int(femme_drunk) + base  # 单杯灌 / 双杯双饮（梵只喝剩下那杯）
     if len(d) >= 2 and any(
         _match_card_name(n, ("错乱之钟",)) for n in names
     ):
-        # 错乱之钟：梵连喝两杯（高杯 + 次高杯）
-        best = max(best, int(femme_drunk) + base + d[1])
+        # 错乱之钟：梵连喝两杯（高杯 + 次高杯，次高杯同样吃规则倍率）
+        best = max(best, int(femme_drunk) + base + d[1] * mult)
     return best
 
 
@@ -2999,6 +3020,11 @@ def decide_duel_card_action(
     degs = sorted(int(v) for v in checked.values())
     min_deg = degs[0] if degs else 0
     max_deg = degs[-1] if degs else 0
+    # 规则倍率（三倍/双倍）：桥读到的杯度是**基数**，真正喝下去要乘倍率。
+    # 所有「这一口会不会把自己喝死 / 喂到梵身上是多少」的计算都必须用 eff_degs，
+    # 否则三倍下 5° 当 5 度算 → 实际 +15 直接撞顶出局（实机 19:18 你 22→37）。
+    _mult = drink_rule_multiplier()
+    eff_degs = [int(d) * _mult for d in degs]
     usable = [
         c for c in scanned_cards
         if not c.get("blacklisted") and _card_usable(c, you_cur)
@@ -3030,7 +3056,7 @@ def decide_duel_card_action(
     # ===== 自身濒死必死兜底序列（赢牌路线）=====
     # you_drunk + 最小杯 >= you_max：进场即无安全杯，放弃进攻，逐级求生：
     #   冷静/减醉回血续航 → 碎杯破局 → 重置换桌 → 天堂地狱赌-3水 → 错乱之钟搏翻转
-    dying = (not send_death) and near_death(you_cur, you_max, degs)
+    dying = (not send_death) and near_death(you_cur, you_max, eff_degs)
     if dying:
         rescue_order = (
             ("冷静",),          # 1. 减醉/回血续航，先把自身拉回安全线
@@ -3079,7 +3105,7 @@ def decide_duel_card_action(
         (terminal or strict_forbidden)
         and not combo_reach
         and (femme_cur + max_deg < super_kill_target(femme_max))
-        and any(feed_in_heal_zone(femme_cur, d, femme_max) for d in degs if d > 0)
+        and any(feed_in_heal_zone(femme_cur, int(d) * _mult, femme_max) for d in degs if d > 0)
     )
     if terminal_stall:
         usable = [
@@ -3171,9 +3197,11 @@ def decide_duel_card_action(
         )]
 
     # ===== 2. 绝境保命（赢牌路线）=====
+    # 三倍/双倍下「最小杯」也可能是一口致命的量，必须按 eff_degs 判断
+    eff_min = eff_degs[0] if eff_degs else 0
     despair = (
-        (degs and min_deg >= margin)
-        or (margin <= 12 and min_deg >= 7)
+        (eff_degs and eff_min >= margin)
+        or (margin <= 12 and eff_min >= 7)
     )
     if despair:
         c = pick("碎杯破局")
@@ -3215,12 +3243,23 @@ def decide_duel_card_action(
     if c is not None and (not gain_phase or you_cur >= target_req or margin < 15):
         return ("use_card", c)
 
-    # 3c 查验双分支：
-    #   peek_active=True  → 信息已开，5 分保留分，手牌>=3 且无诡计税才打掉腾格；
-    #   peek_active=False → 75 分死保，进对决优先打查验开视野，绝不裸砸核心牌。
+    # 3c 查验双分支（重要：查验会**直接结束出牌阶段**，打完就进选杯喝酒）：
+    #   实机 19:17/19:18 连续两回合都只打出「查验」就进选杯，手里明明有
+    #   天堂地狱+恶魔的祝福+双杯双饮的整套连招，全被这一张 5 分废牌废掉。
+    #   - peek_active=False → 开视野有真实信息价值，优先打（除非本回合连招已可达）；
+    #   - peek_active=True  → 信息已经开了，查验只剩「腾格子」价值，只有手牌到
+    #     上限(>=HAND_SOFT_CAP) 且本回合打不出超醉连招时才用它清位；
+    #     否则留到弃牌阶段免费丢（保留分 5）。
     c = pick("查验")
     if c is not None and not tax_active:
-        if (not peek_active) or (peek_active and len(scanned_cards) >= 3):
+        _combo_ready = (
+            bool(femme_max) and int(femme_max) > 0
+            and combo_landing_max(scanned_cards, femme_cur, femme_max, degs)
+            >= super_kill_target(femme_max)
+        )
+        if not peek_active and not _combo_ready:
+            return ("use_card", c)
+        if peek_active and len(scanned_cards) >= HAND_SOFT_CAP and not _combo_ready:
             return ("use_card", c)
 
     # 3c-特例 低成本准斩杀：[5,1,1]/[5,-3,1] + 溢出双杯双饮>=2 + 裸5°能收尾
@@ -3267,6 +3306,8 @@ def decide_duel_card_action(
     # 4a 恶魔的祝福：有就砸最高度杯（只要最高度杯不至于把自己喝死）。
     # 旧条件「not negative_water」把 [9,9,-3] 这类「回血水 + 真高杯」的桌子一刀切封死，
     # 连招永远叠不起来；只要桌上还有 >=8° 的真高杯就允许翻倍（回血水不参与翻倍）。
+    # 注：站在「必能把梵灌过超醉线」的对冲角度，即使当前落点已达标也先叠祝福
+    # （既有铁律与 test_super_win_skips_redundant_bless_when_already_super 锁定）。
     has_high_cup = any(d >= 8 for d in degs)
     c = pick("恶魔的祝福")
     if (c is not None and (not negative_water or has_high_cup) and not bless_blind
@@ -3288,7 +3329,7 @@ def decide_duel_card_action(
     # 4b 呕吐之吻：能把高酒塞给梵就打（自己不喝死）
     c = pick("呕吐之吻", "叶之吻")
     if c is not None and burst_ok and ctl_ok and margin >= 2 and (
-        max_deg >= 5 or femme_cur + max_deg >= kill
+        max_deg >= 5 or femme_cur + (eff_degs[-1] if eff_degs else 0) >= kill
     ):
         state.vomit_kiss_active = True
         return ("use_card", c)
@@ -3299,11 +3340,11 @@ def decide_duel_card_action(
     # 抢掉了本来能 77+9+9=95 超醉的错乱之钟。
     c = pick("双杯双饮")
     if c is not None and burst_ok and ctl_ok and len(degs) >= 3:
-        feed_one = femme_cur + degs[2]
+        feed_one = femme_cur + eff_degs[2]
         strict_ok = (not (terminal or strict_forbidden)) or (
             feed_one >= super_kill_target(femme_max) or feed_one <= femme_max - 1
         )
-        if strict_ok and self_drink_safe(you_cur, degs[0] + degs[1], you_max) and (
+        if strict_ok and self_drink_safe(you_cur, eff_degs[0] + eff_degs[1], you_max) and (
             degs[2] >= 5 or feed_one >= kill
         ):
             state.double_drink_active = True
@@ -3319,7 +3360,7 @@ def decide_duel_card_action(
             ("冷静",), ("碎杯破局",), ("重置一饮", "重置枪一饮"), ("天堂地狱",)
         ))
         allowed, _why = chaos_clock_allowed(
-            femme_cur, femme_max, degs, dying=dying, has_safer_save=has_safer, kill=kill
+            femme_cur, femme_max, eff_degs, dying=dying, has_safer_save=has_safer, kill=kill
         )
         # 不空放闸门：>=2 张且连招打不到超醉线、非濒死、非满仓 → 不出手
         if allowed:
@@ -3330,9 +3371,9 @@ def decide_duel_card_action(
             if not no_waste:
                 allowed = False
         # 非必死局加最差分支安全校验
-        if allowed and not dying and not chaos_clock_worst_safe(you_cur, you_max, degs):
+        if allowed and not dying and not chaos_clock_worst_safe(you_cur, you_max, eff_degs):
             allowed = False
-        if allowed and self_drink_safe(you_cur, degs[0], you_max):
+        if allowed and self_drink_safe(you_cur, eff_degs[0], you_max):
             state.chaos_clock_active = True
             return ("use_card", c)
 
@@ -4726,6 +4767,7 @@ def _combo_settle(rect, dry: bool = False, budget: Optional[float] = None) -> Tu
     if dry:
         return True, None
     end = time.time() + float(budget or COMBO_SETTLE_TIMEOUT)
+    idle_since = 0.0
     while time.time() < end:
         try:
             im = to_ref(grab(rect))
@@ -4733,16 +4775,30 @@ def _combo_settle(rect, dry: bool = False, budget: Optional[float] = None) -> Tu
             time.sleep(0.25)
             continue
         if _in_hold():
+            idle_since = 0.0
             _hold_step(rect, im, dry=dry)
             time.sleep(0.2)
             continue
         back_hit = find_back_button(im)
         if back_hit is not None and (PENDING_TARGET_CARD is not None or _PENDING_CHECK_IDX[0] is not None):
+            idle_since = 0.0
             handle_check_mode(rect, im, dry=dry, back_hit=back_hit)
             time.sleep(0.2)
             continue
         if find_button(im, "duel_button.png", ["对决"], 0.8, use_ocr_fallback=False) is not None:
             return True, im
+        # 出牌阶段已被这张牌推进到别处（选杯/调配/规则弹窗）→ 立刻收手，
+        # 绝不再干等「对决」按钮（实机 19:17 查验后白等 12s，整回合拖到 13.5s）。
+        for tpl in ("choose_button.png", "confirm_button.png"):
+            if find_template(im, tpl, 0.85) is not None:
+                return False, im
+        if looks_like_rule_dialog(im):
+            return False, im
+        # 画面既没有对决、也没有可识别的下一阶段：给 2.5s 容忍动画，再久就放弃
+        if idle_since == 0.0:
+            idle_since = time.time()
+        elif time.time() - idle_since > 2.5:
+            return False, im
         time.sleep(0.25)
     return False, None
 
@@ -4829,7 +4885,11 @@ def _execute_duel_card_once(rect, card: dict, dry: bool = False) -> Tuple[bool, 
     # 终结判定：凡「点完就离开出牌阶段」的牌都算终结。
     # 碎杯破局同时出现在 TARGET/IMMEDIATE 里（先点杯再离开），所以不能只看
     # is_immediate_card，否则会把它当铺垫牌，白等一轮「回到对决」。
-    terminal = bool(is_immediate_card or _match_card_name(name, IMMEDIATE_SELECT_CARDS))
+    terminal = bool(
+        is_immediate_card
+        or _match_card_name(name, IMMEDIATE_SELECT_CARDS)
+        or _match_card_name(name, COMBO_TERMINAL_EXTRA)
+    )
     if terminal:
         if is_target_card:
             log("    ★ 终结牌“%s”已打出（先点目标杯，再离开出牌阶段）" % name)
