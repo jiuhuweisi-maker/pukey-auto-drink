@@ -14,7 +14,9 @@ if exist "build" rmdir /s /q "build"
 if exist "dist\PukeyTrainer" rmdir /s /q "dist\PukeyTrainer"
 
 echo [2/2] 开始 PyInstaller 打包（含 ui、assets、data、ue4ss_bridge、pywebview、rapidocr_onnxruntime 模型）...
-".venv\Scripts\pyinstaller.exe" --noconfirm --onedir --windowed --name "PukeyTrainer" ^
+set "ICON_ARG="
+if exist "packaging\app.ico" set "ICON_ARG=--icon packaging\app.ico"
+".venv\Scripts\pyinstaller.exe" --noconfirm --onedir --windowed --name "PukeyTrainer" %ICON_ARG% ^
   --add-data "ui;ui" ^
   --add-data "assets;assets" ^
   --add-data "data;data" ^

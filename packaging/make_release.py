@@ -29,6 +29,8 @@ BUILD = os.path.join(ROOT, "build")
 RELEASE_DIR = os.path.join(ROOT, "release")
 GUIDE_SRC = os.path.join(ROOT, "packaging", "使用说明.txt")
 NOTES_TPL = os.path.join(ROOT, "packaging", "RELEASE_NOTES.md")
+ICON_PATH = os.path.join(ROOT, "packaging", "app.ico")
+ICON_GEN = os.path.join(ROOT, "packaging", "make_icon.py")
 
 PYINSTALLER_ARGS = [
     "--noconfirm", "--onedir", "--windowed", "--name", "PukeyTrainer",
@@ -85,8 +87,27 @@ def build_exe():
     step("清理旧产物并打包（PyInstaller）")
     for p in (BUILD, DIST):
         if os.path.isdir(p):
-            shutil.rmtree(p, ignore_errors=True)
-    run([sys.executable, "-m", "PyInstaller"] + PYINSTALLER_ARGS)
+            try:
+                shutil.rmtree(p)
+            except Exception as exc:
+                # 某些受限环境会拦截大批量删除（如 dist 上千文件）。降级：
+                # 只删旧 exe（单文件，保证重新生成带新图标），其余交给 PyInstaller --noconfirm 覆盖。
+                print("    [警告] 无法整体清理 %s（%s）→ 仅删旧 exe，靠 --noconfirm 覆盖" % (p, exc))
+                old_exe = os.path.join(p, "PukeyTrainer.exe")
+                if os.path.isfile(old_exe):
+                    try:
+                        os.remove(old_exe)
+                    except Exception:
+                        pass
+    # 图标：缺失时按 make_icon.py 源码重新生成，保证任何机器打出来的包都带图标
+    if not os.path.isfile(ICON_PATH) and os.path.isfile(ICON_GEN):
+        print("    $ 生成图标 %s" % ICON_PATH, flush=True)
+        run([sys.executable, ICON_GEN])
+    args = list(PYINSTALLER_ARGS)
+    if os.path.isfile(ICON_PATH):
+        args[1:1] = ["--icon", ICON_PATH]  # 紧跟 pyinstaller 命令之后
+        print("    图标: %s" % ICON_PATH, flush=True)
+    run([sys.executable, "-m", "PyInstaller"] + args)
     exe = os.path.join(DIST, "PukeyTrainer.exe")
     if not os.path.isfile(exe):
         sys.exit("[失败] 没有生成 PukeyTrainer.exe")
