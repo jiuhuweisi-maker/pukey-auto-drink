@@ -32,6 +32,7 @@ import numpy as np
 import pyautogui
 
 from core import self_heal
+from core.runtime_paths import path_for as _prod_path
 from core.vision import (
     BASE_DIR,
     CARD_ALIASES,
@@ -102,7 +103,9 @@ def log(*args) -> None:
     except Exception:
         pass
     try:
-        with open(os.path.join(BASE_DIR, "run.log"), "a", encoding="utf-8") as f:
+        # 唯一写入口：测试环境由 runtime_paths 自动重定向到临时目录，
+        # 生产环境写真实 BASE_DIR/run.log。绝不在这里判断 BASE_DIR 是否被改过。
+        with open(_prod_path(os.path.join(BASE_DIR, "run.log")), "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except Exception:
         pass

@@ -244,7 +244,9 @@ def next_recommended(progress: Dict[str, bool]) -> Optional[str]:
 
 def load_ending_progress(path: str = None) -> Dict[str, bool]:
     """读取本地已解锁结局进度字典。"""
-    target = path or PROGRESS_FILE
+    from core.runtime_paths import path_for as _prod_path
+
+    target = _prod_path(path or PROGRESS_FILE)
     if not os.path.exists(target):
         return {k: False for k in get_ending_keys()}
     try:
@@ -259,7 +261,9 @@ def load_ending_progress(path: str = None) -> Dict[str, bool]:
 
 def save_ending_progress(progress: Dict[str, bool], path: str = None) -> None:
     """原子保存结局解锁进度到本地 JSON。"""
-    target = path or PROGRESS_FILE
+    from core.runtime_paths import path_for as _prod_path
+
+    target = _prod_path(path or PROGRESS_FILE)
     clean = {k: bool(progress.get(k, False)) for k in get_ending_keys()}
     tmp = target + ".tmp"
     os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)

@@ -221,15 +221,18 @@ def save_hand_slots(count: int, points: List[Tuple[float, float]]) -> bool:
     slots = load_hand_slots()
     slots[count] = [(float(x), float(y)) for x, y in points]
     try:
-        os.makedirs(os.path.dirname(HAND_SLOTS_PATH), exist_ok=True)
+        from core.runtime_paths import path_for as _prod_path
+
+        target = _prod_path(HAND_SLOTS_PATH)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
         payload = {
             str(k): [[round(x, 4), round(y, 4)] for x, y in v]
             for k, v in sorted(slots.items())
         }
-        tmp = HAND_SLOTS_PATH + ".tmp"
+        tmp = target + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, HAND_SLOTS_PATH)
+        os.replace(tmp, target)
         return True
     except Exception:
         return False
@@ -434,8 +437,11 @@ def save_click_calibration(key: str, x: int, y: int) -> bool:
         return False
     _CLICK_CALIB[key] = (int(x), int(y))
     try:
-        os.makedirs(os.path.dirname(CLICK_CALIB_PATH), exist_ok=True)
-        with open(CLICK_CALIB_PATH, "w", encoding="utf-8") as f:
+        from core.runtime_paths import path_for as _prod_path
+
+        target = _prod_path(CLICK_CALIB_PATH)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as f:
             json.dump({k: list(v) for k, v in _CLICK_CALIB.items()}, f, ensure_ascii=False, indent=2)
         return True
     except Exception:

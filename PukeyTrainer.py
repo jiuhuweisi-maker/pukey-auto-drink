@@ -858,7 +858,9 @@ if __name__ == "__main__":
         import traceback
         from core.endings_data import get_app_data_dir
 
-        crash_path = os.path.join(get_app_data_dir(), "trainer_crash.log")
+        from core.runtime_paths import path_for as _prod_path
+
+        crash_path = _prod_path(os.path.join(get_app_data_dir(), "trainer_crash.log"))
         with open(crash_path, "w", encoding="utf-8") as f:
             f.write(traceback.format_exc())
         raise

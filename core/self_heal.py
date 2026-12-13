@@ -21,6 +21,8 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.runtime_paths import path_for as _prod_path
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 UNKNOWN_DIR = os.path.join(BASE_DIR, "logs", "unknown_cases")
@@ -94,8 +96,9 @@ def load_fixes() -> Dict[str, dict]:
 
 def save_fixes() -> bool:
     try:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with open(FIXES_PATH, "w", encoding="utf-8") as f:
+        target = _prod_path(FIXES_PATH)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as f:
             json.dump(_FIXES, f, ensure_ascii=False, indent=2)
         return True
     except Exception:
@@ -309,15 +312,16 @@ def dump_unknown(img, texts, phase: str) -> Optional[str]:
     try:
         import cv2
 
-        os.makedirs(UNKNOWN_DIR, exist_ok=True)
+        out_dir = _prod_path(os.path.join(UNKNOWN_DIR, "placeholder")).rsplit(os.sep, 1)[0]
+        os.makedirs(out_dir, exist_ok=True)
         stamp = time.strftime("%Y%m%d_%H%M%S")
-        png = os.path.join(UNKNOWN_DIR, "unknown_%s.png" % stamp)
+        png = os.path.join(out_dir, "unknown_%s.png" % stamp)
         # 仓库路径含中文时 cv2.imwrite 会静默失败（实机 18:45 留证只剩 .txt 没 .png）
         ok, buf = cv2.imencode(".png", img)
         if ok:
             with open(png, "wb") as f:
                 f.write(buf.tobytes())
-        txt = os.path.join(UNKNOWN_DIR, "unknown_%s.txt" % stamp)
+        txt = os.path.join(out_dir, "unknown_%s.txt" % stamp)
         with open(txt, "w", encoding="utf-8") as f:
             f.write("phase: %s\ntime: %s\n\n" % (phase, stamp))
             for text, conf, (rx, ry) in texts:

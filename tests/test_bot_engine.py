@@ -53,13 +53,24 @@ from ue4ss_bridge.client import UE4SSBridgeClient
 # 它们会走 _set_cursor_pos → SetCursorPos 真实移动光标，甚至 Alt 抖动抢焦点。
 _MOUSE_GUARDS = []
 _LOG_TMP = []
+_PROD_LOG_STAT = None
 
 
 def setUpModule():
-    global _MOUSE_GUARDS
-    # 单测绝不许写生产 run.log：否则合成数据会混进用户现场日志，越查越乱。
-    # （实机 18:52 的「point_screen==point_ref / 三杯=[1,5,5]」就是测试噪声）
-    import tempfile
+    global _MOUSE_GUARDS, _PROD_LOG_STAT
+    # ===== 测试/生产硬隔离（双保险，永不复发）=====
+    # 第一层：core/runtime_paths.path_for() 在所有生产写入点按环境重定向；
+    # 第二层：这里显式设环境变量，即使自动检测失效也强制走临时目录。
+    # 事故：合成数据曾混进生产 run.log（36/上限41、三杯=[1,5,5] 等假数据）。
+    os.environ["BISTRO_TEST_MODE"] = "1"
+    from core import runtime_paths
+
+    runtime_paths.reset_for_tests()
+
+    prod_log = os.path.join(ROOT_DIR, "run.log")
+    if os.path.exists(prod_log):
+        st = os.stat(prod_log)
+        _PROD_LOG_STAT = (st.st_size, st.st_mtime_ns)
 
     _LOG_TMP.append(tempfile.TemporaryDirectory())
     bot_engine.BASE_DIR = _LOG_TMP[0].name
@@ -88,6 +99,15 @@ def tearDownModule():
         bot_engine.BASE_DIR = ROOT_DIR
         _LOG_TMP[0].cleanup()
         _LOG_TMP.clear()
+    # 收尾断言：整个测试会话期间生产 run.log 必须零改动。
+    prod_log = os.path.join(ROOT_DIR, "run.log")
+    if _PROD_LOG_STAT is not None and os.path.exists(prod_log):
+        st = os.stat(prod_log)
+        now = (st.st_size, st.st_mtime_ns)
+        assert now == _PROD_LOG_STAT, (
+            "单测污染了生产 run.log：before=%s after=%s" % (_PROD_LOG_STAT, now)
+        )
+    os.environ.pop("BISTRO_TEST_MODE", None)
 
 
 class TestBotEngine(unittest.TestCase):

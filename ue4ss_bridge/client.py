@@ -104,11 +104,14 @@ class UE4SSBridgeClient:
 
             ok_file = False
             try:
-                os.makedirs(self.saved_dir, exist_ok=True)
-                tmp = self.cmd_path + ".tmp"
+                from core.runtime_paths import path_for as _prod_path
+
+                cmd_path = _prod_path(self.cmd_path)
+                os.makedirs(os.path.dirname(cmd_path), exist_ok=True)
+                tmp = cmd_path + ".tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
                     f.write(raw_file)
-                os.replace(tmp, self.cmd_path)
+                os.replace(tmp, cmd_path)
                 ok_file = True
             except Exception:
                 pass
