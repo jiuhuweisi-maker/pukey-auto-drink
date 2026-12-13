@@ -76,6 +76,7 @@ START_PUKEY_TRAINER.bat
 想先看我表演而不动手，用 `PREVIEW.bat`（dry-run：只识别、只打日志，一根手指都不碰）。
 
 **要打包成 exe？** 装好依赖后运行 `build_exe.bat`，产物在 `dist\PukeyTrainer\PukeyTrainer.exe`（含 ui / assets / 桥与 OCR 模型）。
+想连发行一起出，直接跑 `RELEASE.bat`：读 `core/version.py` 的版本号 → 全量单测 → 打包 → 压缩 → 打 tag → 发 GitHub Release（支持 `--skip-tests` / `--no-upload` / `--tag v1.3.0` / `--force`）。
 
 **跑测试？**
 
