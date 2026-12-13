@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """DEMON BAR · 《酒鬼女神的酒诡》pywebview GPU 加速高定控制台主入口。"""
 
+import atexit
 import ctypes
 from datetime import datetime
 import json
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
+import webbrowser
 
 import webview
 
@@ -34,15 +36,14 @@ from core import bot_engine
 from core.endings_data import (
     ENDINGS_GUIDE,
     RECOMMEND_INDEX,
-    RECOMMENDED_ORDER,
     STAGE_META,
-    STRATEGY_LABELS,
     STRATEGY_SHORT_TAGS,
     count_unlocked,
     load_ending_progress,
     next_recommended,
     save_ending_progress,
 )
+from core.version import APP_NAME, APP_SHORT_NAME, APP_VERSION, app_meta, is_safe_external_url
 from core.vision import (
     _STATE_CACHE,
     find_game_window,
@@ -57,6 +58,9 @@ from ue4ss_bridge.client import UE4SSBridgeClient
 from ue4ss_bridge.install_mod import install_mod
 
 NUMPAD_VK: Dict[int, int] = {i: 0x60 + i for i in range(1, 9)}
+
+# 版本 / 关于信息模块级构建一次：即使绕过 __init__ 构造控制器（单测）也能取到
+APP_META: Dict[str, Any] = app_meta()
 
 MODE_LABEL_MAP = {
     "super_win": "超醉核爆胜",
@@ -96,9 +100,19 @@ class TrainerController:
         self._log_throttle = {"key": None, "ts": 0.0, "count": 0}
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        # 优雅退出：三个后台线程句柄集中登记；stop() 幂等，只真正收尾一次。
+        self._threads: List[threading.Thread] = []
+        self._shutdown_lock = threading.Lock()
+        self._shutdown_done = False
+        self._hotkeys_released = False
+        self._hotkey_prev: Dict[int, bool] = {}
+        self._thread_err_ts = 0.0
 
         self._bridge_state: Optional[dict] = None
         self._ue4ss_status: dict = self.bridge.detect_ue4ss_status()
+        # 版本与「关于」信息只在启动时构建一次，前端状态轮询直接复用，
+        # 保证侧边栏版本、状态栏与「关于」页面永远读同一处（core/version.py）。
+        self._app_meta: dict = APP_META
         self._win_rect: Optional[dict] = None
         self._pause_reason = ""
         self._window: Optional[webview.Window] = None
@@ -115,7 +129,10 @@ class TrainerController:
         self.select_ending(self.current_ending_key, log_change=False)
         self.bridge.set_speed(1.0)
         self.bridge.set_god_mode(False)
-        self.append_log("DEMON BAR 控制台已就绪（WebView2 GPU 加速），支持 Num 1~8 全局热键。")
+        self.append_log(
+            "%s %s 控制台已就绪（WebView2 GPU 加速），支持 Num 1~8 全局热键。"
+            % (APP_SHORT_NAME, APP_VERSION)
+        )
 
     def attach_window(self, window: webview.Window) -> None:
         self._window = window
@@ -182,8 +199,14 @@ class TrainerController:
             return self._state_version
 
     def start_background_threads(self) -> None:
-        for target in (self._hotkey_loop, self._state_sync_loop, self._bot_loop):
-            threading.Thread(target=target, daemon=True).start()
+        for name, target in (
+            ("hotkey", self._hotkey_loop),
+            ("state-sync", self._state_sync_loop),
+            ("bot", self._bot_loop),
+        ):
+            th = threading.Thread(target=target, name="trainer-" + name, daemon=True)
+            self._threads.append(th)
+            th.start()
 
     # ---------------------------------------------------------------- 日志与状态快照
 
@@ -253,6 +276,7 @@ class TrainerController:
         payload: Dict[str, Any] = {
             "version": self.state_version,
             "log_version": log_version,
+            "app": getattr(self, "_app_meta", APP_META),
             "bridge_connected": self._bridge_state is not None,
             "window_connected": self._win_rect is not None,
             "topmost": self.topmost,
@@ -501,105 +525,222 @@ class TrainerController:
         self.append_log(self.current_action)
 
         def worker():
-            res = install_mod(auto_install_ue4ss=True, progress_cb=lambda m: self.append_log(m))
-            self._ue4ss_status = self.bridge.detect_ue4ss_status()
-            self.current_action = res["message"].splitlines()[0]
-            self.append_log(res["message"].replace("\n", " | "))
-            self._bump_version()
+            try:
+                res = install_mod(auto_install_ue4ss=True, progress_cb=lambda m: self.append_log(m))
+                self._ue4ss_status = self.bridge.detect_ue4ss_status()
+                self.current_action = res["message"].splitlines()[0]
+                self.append_log(res["message"].replace("\n", " | "))
+            except Exception as exc:
+                # 安装线程独立于主流程，异常必须落到日志而不是静默结束
+                self.append_log("⚠ UE4SS 安装失败: %s: %s" % (type(exc).__name__, exc))
+            finally:
+                self._bump_version()
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, name="ue4ss-install", daemon=True).start()
         return self.build_state_payload(include_endings=False)
 
+    def open_external_url(self, url: str) -> Dict[str, Any]:
+        """外链统一出口：一律交给系统默认浏览器，WebView2 内部绝不直接跳转。
+
+        前端「关于」页所有链接（个人网站 / X / B站 / 赞助）都调用这里；
+        只放行 http(s) 绝对地址，避免被注入 file:// 或本地可执行路径。
+        """
+        if not is_safe_external_url(url):
+            self.append_log("⚠ 已拦截非法外链：%r" % (url,))
+            return {"ok": False, "url": str(url or "")}
+
+        target = url.strip()
+        try:
+            opened = bool(webbrowser.open(target, new=2, autoraise=True))
+        except Exception as exc:
+            self.append_log("⚠ 打开外链失败：%s: %s" % (type(exc).__name__, exc))
+            return {"ok": False, "url": target}
+
+        if opened:
+            self.append_log("↗ 已在系统默认浏览器打开：%s" % target)
+        else:
+            self.append_log("⚠ 系统未能拉起浏览器，请手动访问：%s" % target)
+        return {"ok": opened, "url": target}
+
     def stop(self) -> None:
-        self._stop_event.set()
-        if self.overlay is not None:
-            self.overlay.stop()
-        self.bridge.close()
+        """幂等收尾：置停止位 → 释放热键 → 停浮窗 → 关桥接 → 回收后台线程。
+
+        关闭窗口、atexit、异常退出三条路径共用本方法，重复调用安全，
+        保证不会留下继续读内存/占热键的僵尸线程。
+        """
+        lock = getattr(self, "_shutdown_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._shutdown_lock = lock
+        with lock:
+            if getattr(self, "_shutdown_done", False):
+                return
+            self._shutdown_done = True
+
+        stop_event = getattr(self, "_stop_event", None)
+        if stop_event is not None:
+            stop_event.set()
+        self._release_hotkeys()
+
+        overlay = getattr(self, "overlay", None)
+        if overlay is not None:
+            try:
+                overlay.stop()
+            except Exception:
+                pass
+        bridge = getattr(self, "bridge", None)
+        if bridge is not None:
+            try:
+                bridge.close()
+            except Exception:
+                pass
+
+        current = threading.current_thread()
+        for th in list(getattr(self, "_threads", ())):
+            try:
+                if th is not current and th.is_alive():
+                    th.join(timeout=1.0)
+            except Exception:
+                pass
+        if getattr(self, "_threads", None):
+            self._threads.clear()
+
+    def _release_hotkeys(self) -> None:
+        """释放热键资源。
+
+        热键走 GetAsyncKeyState 轮询（未向系统注册全局钩子），因此「释放」等价于
+        让轮询线程立刻退出并清空按下状态缓存；退出后不会再有任何按键判定副作用。
+        """
+        self._hotkeys_released = True
+        try:
+            self._hotkey_prev.clear()
+        except Exception:
+            pass
 
     # ---------------------------------------------------------------- 后台线程
 
     def _hotkey_loop(self) -> None:
         user32 = ctypes.windll.user32
-        prev_down = {num: False for num in NUMPAD_VK}
+        if getattr(self, "_hotkeys_released", False):
+            return
+        self._hotkey_prev = {num: False for num in NUMPAD_VK}
         while not self._stop_event.is_set():
-            for num, vk in NUMPAD_VK.items():
-                is_down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
-                if is_down and not prev_down[num]:
-                    if num in self.toggles:
-                        self.toggle_feature(num)
-                    else:
-                        self.trigger_action(num)
-                prev_down[num] = is_down
-            time.sleep(0.05)
+            try:
+                for num, vk in NUMPAD_VK.items():
+                    is_down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
+                    if is_down and not self._hotkey_prev.get(num, False):
+                        if num in self.toggles:
+                            self.toggle_feature(num)
+                        else:
+                            self.trigger_action(num)
+                    self._hotkey_prev[num] = is_down
+                time.sleep(0.05)
+            except Exception as exc:
+                # 单次异常（驱动抖动 / 窗口销毁瞬间）不允许热键线程静默退出
+                self._log_thread_failure("热键监听", exc)
+                try:
+                    self._hotkey_prev = {num: False for num in NUMPAD_VK}
+                except Exception:
+                    pass
+                time.sleep(0.2)
+        self._hotkey_prev.clear()
 
     def _state_sync_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
-                self._bridge_state = self.bridge.read_state(max_age=3.0)
-                self._win_rect = find_game_window()
-                if self.overlay is not None:
-                    self.overlay.set_status(self.toggles[1], self._get_display_cups(), self._pause_reason)
-                sig = (
-                    json.dumps(self._bridge_state, sort_keys=True, ensure_ascii=False)
-                    if self._bridge_state is not None
-                    else None,
-                    self._win_rect,
-                )
-                if sig != self._last_sync_sig:
-                    self._last_sync_sig = sig
-                    self._bump_version()
-            except Exception:
-                pass
-            time.sleep(0.25)
+                self._sync_state_once()
+            except Exception as exc:
+                # 轮询本身已做内部兜底，这里只拦“兜底之外的意外”，避免线程直接死掉
+                self._log_thread_failure("状态同步", exc)
+                time.sleep(0.25)
+
+    def _sync_state_once(self) -> None:
+        try:
+            self._bridge_state = self.bridge.read_state(max_age=3.0)
+            self._win_rect = find_game_window()
+            if self.overlay is not None:
+                self.overlay.set_status(self.toggles[1], self._get_display_cups(), self._pause_reason)
+            sig = (
+                json.dumps(self._bridge_state, sort_keys=True, ensure_ascii=False)
+                if self._bridge_state is not None
+                else None,
+                self._win_rect,
+            )
+            if sig != self._last_sync_sig:
+                self._last_sync_sig = sig
+                self._bump_version()
+        except Exception:
+            pass
+        time.sleep(0.25)
 
     def _bot_loop(self) -> None:
         while not self._stop_event.is_set():
-            if not self.toggles[1]:
-                time.sleep(0.15)
-                continue
-            known = None
-            if self.toggles[2] and self._bridge_state and isinstance(self._bridge_state.get("cups"), list):
-                known = self._bridge_state["cups"]
-            prefer_calm = self.current_ending_key == "06_self_blasphemy" or self.target_mode == "spam_calm"
-            # 点击前置前游戏窗口：PrintWindow 能后台抓图，但真实鼠标点击会落到挡在前面的窗口上。
-            # 仅当游戏不是前台时才切，避免每 tick 抢焦点（用户选的是「只把游戏置前」，不动其它窗口）。
-            if self._win_rect is not None:
-                try:
-                    hwnd = self._win_rect.get("hwnd")
-                    if hwnd and (win32gui is None or win32gui.GetForegroundWindow() != hwnd):
-                        focus_game_window(self._win_rect)
-                except Exception:
-                    pass
             try:
-                status = bot_engine.run_one_tick(
-                    known_cups=known,
-                    target_mode=self.target_mode,
-                    allow_skip_cutscene=self.toggles[3],
-                    bridge_state=self._bridge_state,
-                    prefer_calm=prefer_calm,
-                    ending_key=self.current_ending_key,
-                )
-            except Exception as e:
-                self.append_log(f"代打异常: {e}")
+                self._bot_tick_once()
+            except Exception as exc:
+                # 关键兜底：任何未预期异常（状态机 / 浮窗 / 桥接）只记日志并退避，
+                # 绝不让代打线程静默退出（旧版一旦线程死掉，界面仍显示“运行中”）。
+                self._log_thread_failure("代打线程", exc)
                 time.sleep(0.5)
-                continue
 
-            if status == "PAUSE_FOR_ENDING":
-                self._pause_reason = "已暂停：请手动确认新结局过场"
-                self.set_toggle(1, False, notify_bridge=False, silent=True)
-                if not self.toggles[8]:
-                    self.set_toggle(8, True, notify_bridge=False, silent=True)
-                self.append_log("★ 检测到新结局过场确认框！已自动暂停 Num 1 代打。")
-            elif status == "RESULT_OK":
-                self._pause_reason = "本局结算完成（请手动点 OK）"
-                self.set_toggle(1, False, notify_bridge=False, silent=False)
-            elif status == "SCENE_3D":
-                self._pause_reason = "已返回 3D 酒吧场景"
-                self.set_toggle(1, False, notify_bridge=False, silent=False)
-            elif status == "NO_WINDOW":
-                time.sleep(0.8)
-            elif status == "IDLE":
-                time.sleep(0.08)
+    def _bot_tick_once(self) -> None:
+        if not self.toggles[1]:
+            time.sleep(0.15)
+            return
+        known = None
+        if self.toggles[2] and self._bridge_state and isinstance(self._bridge_state.get("cups"), list):
+            known = self._bridge_state["cups"]
+        prefer_calm = self.current_ending_key == "06_self_blasphemy" or self.target_mode == "spam_calm"
+        # 点击前置前游戏窗口：PrintWindow 能后台抓图，但真实鼠标点击会落到挡在前面的窗口上。
+        # 仅当游戏不是前台时才切，避免每 tick 抢焦点（用户选的是「只把游戏置前」，不动其它窗口）。
+        if self._win_rect is not None:
+            try:
+                hwnd = self._win_rect.get("hwnd")
+                if hwnd and (win32gui is None or win32gui.GetForegroundWindow() != hwnd):
+                    focus_game_window(self._win_rect)
+            except Exception:
+                pass
+        try:
+            status = bot_engine.run_one_tick(
+                known_cups=known,
+                target_mode=self.target_mode,
+                allow_skip_cutscene=self.toggles[3],
+                bridge_state=self._bridge_state,
+                prefer_calm=prefer_calm,
+                ending_key=self.current_ending_key,
+            )
+        except Exception as e:
+            self.append_log(f"代打异常: {e}")
+            time.sleep(0.5)
+            return
+
+        if status == "PAUSE_FOR_ENDING":
+            self._pause_reason = "已暂停：请手动确认新结局过场"
+            self.set_toggle(1, False, notify_bridge=False, silent=True)
+            if not self.toggles[8]:
+                self.set_toggle(8, True, notify_bridge=False, silent=True)
+            self.append_log("★ 检测到新结局过场确认框！已自动暂停 Num 1 代打。")
+        elif status == "RESULT_OK":
+            self._pause_reason = "本局结算完成（请手动点 OK）"
+            self.set_toggle(1, False, notify_bridge=False, silent=False)
+        elif status == "SCENE_3D":
+            self._pause_reason = "已返回 3D 酒吧场景"
+            self.set_toggle(1, False, notify_bridge=False, silent=False)
+        elif status == "NO_WINDOW":
+            time.sleep(0.8)
+        elif status == "IDLE":
+            time.sleep(0.08)
+
+    def _log_thread_failure(self, who: str, exc: BaseException) -> None:
+        """线程级异常日志：5 秒内只记一条，避免异常风暴淹没 WebView2 推送通道。"""
+        now = time.monotonic()
+        if now - getattr(self, "_thread_err_ts", 0.0) < 5.0:
+            return
+        self._thread_err_ts = now
+        try:
+            self.append_log("⚠ %s 捕获异常，已自动恢复: %s: %s" % (who, type(exc).__name__, exc))
+        except Exception:
+            pass
 
 
 class Api:
@@ -641,6 +782,14 @@ class Api:
     def install_ue4ss_mod(self) -> Dict[str, Any]:
         return self._c.install_ue4ss_mod()
 
+    def get_app_info(self) -> Dict[str, Any]:
+        """「关于」页面数据源：版本号与全部外链都来自 core/version.py。"""
+        return app_meta()
+
+    def open_external_url(self, url: str) -> Dict[str, Any]:
+        """外部链接统一走系统默认浏览器，避免 WebView2 内部跳转导致控制中心消失。"""
+        return self._c.open_external_url(url)
+
     def minimize_window(self) -> None:
         hwnd = self._c._get_main_hwnd()
         if hwnd:
@@ -656,6 +805,7 @@ class Api:
             self._c._window.minimize()
 
     def close_window(self) -> None:
+        # 先完整收尾（热键/浮窗/线程/桥接），再销毁窗口，避免残留僵尸进程
         self._c.stop()
         if self._c._window is not None:
             self._c._window.destroy()
@@ -664,11 +814,14 @@ class Api:
 def main() -> None:
     ctrl = TrainerController(with_overlay=True)
     api = Api(ctrl)
+    # 兜底：任何退出路径（正常关闭 / 异常 / 进程被结束前）都执行同一套幂等收尾
+    atexit.register(ctrl.stop)
+
     html_path = resource_path(os.path.join("ui", "index.html"))
     url = "file:///" + html_path.replace("\\", "/")
 
     window = webview.create_window(
-        title="DEMON BAR · 酒鬼女神的酒诡",
+        title=APP_NAME,
         url=url,
         js_api=api,
         width=860,
@@ -691,7 +844,11 @@ def main() -> None:
     window.events.loaded += on_loaded
     window.events.closed += on_closed
     ctrl.start_background_threads()
-    webview.start(gui="edgechromium", debug=False)
+    try:
+        webview.start(gui="edgechromium", debug=False)
+    finally:
+        # webview 主循环退出（窗口关闭）后，确保浮窗 / 线程 / 桥接全部释放
+        ctrl.stop()
 
 
 if __name__ == "__main__":

@@ -34,9 +34,7 @@ import pyautogui
 from core import self_heal
 from core.vision import (
     BASE_DIR,
-    BOTTLE_CENTERS,
     CARD_ALIASES,
-    CARD_RULES,
     CHECK_CUPS,
     DISCARD_CONFIRM_XY,
     QUESTION_CUPS,
@@ -48,33 +46,29 @@ from core.vision import (
     estimated_hand_slot_xy,
     find_button,
     find_back_button,
-    find_discard_button,
     find_game_window,
     find_pink_button,
     find_template,
     focus_game_window,
     grab,
     has_discard_count_text,
-    hover_click_ref,
+    hover_scan_cards,
     is_ocr_disabled,
     hover_ref,
     hand_slot_xy_all,
-    hover_scan_cards,
     ocr_cached,
     ocr_force,
     ocr_texts,
     get_calibrated,
-    save_click_calibration,
+    save_click_calibration,  # 仅供 self_heal 回写校准；单测 patch 本模块该属性，勿删
     load_click_calibration,
     ocr_raw,
-    parse_requirement,
     read_card_detail,
     read_discard_count,
     read_single_digit,
     read_state,
     ref_to_screen,
     reset_state_cache,
-    save_hand_slots,
     solid_click,
     to_ref,
 )
@@ -804,14 +798,6 @@ def can_afford_any_tax(cards: List[dict], coins: Optional[int]) -> bool:
         return False
     cheapest = min((card_tax_cost(c) for c in (cards or [])), default=0)
     return int(coins) >= cheapest
-
-
-def can_afford_combo_tax(cards: List[dict], coins: Optional[int]) -> bool:
-    """诡计税连招护栏：金币需 >= 预计出牌张数 * 各自税费才能打整套连招。"""
-    if coins is None:
-        return True  # 未知不臆断
-    total = sum(card_tax_cost(c) for c in (cards or []))
-    return int(coins) >= total
 
 
 def _drunk_from_bridge(bridge_state: Optional[dict]) -> Tuple[Optional[int], Optional[int]]:
@@ -2685,45 +2671,6 @@ def render_thought(
         "[思考] 资源 手牌%d 张 → 可用 %d：%s%s" % (len(scanned_cards), usable_n, hand_txt, lock_txt),
         "[思考] 判断 %s" % plan_reason,
     ]
-
-
-def _save_pick(roles: Dict[str, List[dict]]) -> Optional[dict]:
-    """保命牌优先级（严格照打法表）：碎杯破局 > 恶魔之肝 > 兴奋剂 > 冷静。"""
-    for key in ("碎杯破局", "恶魔之肝", "兴奋剂", "冷静"):
-        for c in roles.get("save", []):
-            if _match_card_name(c.get("name", ""), (key,)):
-                return c
-    return None
-
-
-def _card_allowed(
-    card: dict,
-    target_mode: str,
-    state: RoundState,
-    margin: int,
-    hand_count: int,
-    degs: List[int],
-    prefer_calm: bool = False,
-) -> bool:
-    """校验原策略给出的牌是否合规：冷静乱打、错乱之钟无算路、天堂地狱瞎赌都要拦。"""
-    name = card.get("name", "")
-    if _match_card_name(name, ("冷静",)):
-        # 冷静永久砍上限，只有 spam_calm / 绝境才允许打
-        return target_mode == "spam_calm" or prefer_calm or margin <= 4
-    if _match_card_name(name, ("错乱之钟",)):
-        if len(degs) < 3:
-            return False
-        low = min(degs)
-        return low < margin
-    if _match_card_name(name, ("天堂地狱",)):
-        if len(degs) >= 3 and max(degs) <= 3:
-            return True
-        return hand_count >= 3
-    if _match_card_name(name, ("恶魔的祝福",)):
-        return target_mode != "spam_calm" and state.blessed_times < 3
-    if _match_card_name(name, ("呕吐之吻", "叶之吻")):
-        return margin >= 4
-    return True
 
 
 def _reinforce_action(

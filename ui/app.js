@@ -12,6 +12,8 @@
     logPaused: false,
     logFollow: true,
     lastVersion: -1,
+    app: null,
+    appSig: "",
   };
 
   function callApi(method, ...args) {
@@ -45,6 +47,132 @@
   navItems.forEach((btn, idx) => {
     btn.addEventListener("click", () => switchPage(idx));
   });
+
+  // ---------------- 外链统一出口 ----------------
+  // 所有 http(s) 链接一律交给 Python 后端 open_external_url -> 系统默认浏览器，
+  // 绝不让 WebView2 在控制中心内部导航（否则整个界面会被网页顶掉）。
+  function openExternal(url) {
+    if (!url) return;
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.open_external_url === "function") {
+      callApi("open_external_url", url).catch(() => {});
+      return;
+    }
+    // 仅浏览器预览（无 pywebview 桥）退化为新标签页
+    window.open(url, "_blank", "noopener");
+  }
+
+  // 兜底：任何 <a href="http..."> 都被拦截改写，防止误加锚点后界面丢失
+  document.addEventListener(
+    "click",
+    (ev) => {
+      const anchor = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
+      if (!anchor) return;
+      const href = anchor.getAttribute("href") || "";
+      if (!/^https?:\/\//i.test(href)) return;
+      ev.preventDefault();
+      openExternal(href);
+    },
+    true
+  );
+
+  // ---------------- 「关于」页面：版本与作者链接 ----------------
+  const LINK_ICONS = {
+    site: '<circle cx="12" cy="12" r="9" /><path d="M3 12h18" /><path d="M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18" />',
+    x: '<path d="M5 4l14 16" /><path d="M19 4L5 20" />',
+    bilibili: '<rect x="3" y="7.5" width="18" height="12.5" rx="3" /><path d="m8.5 3 2.5 2.5L13.5 3" /><path d="M9.5 12v3.5" /><path d="M14.5 12v3.5" />',
+  };
+
+  function makeLinkRow(item) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "about-link-row";
+    row.setAttribute("data-url", item.url || "");
+    row.title = item.url || "";
+
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("class", "about-link-icon");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("fill", "none");
+    icon.setAttribute("stroke", "currentColor");
+    icon.setAttribute("stroke-width", "1.5");
+    icon.setAttribute("stroke-linecap", "round");
+    icon.setAttribute("stroke-linejoin", "round");
+    icon.innerHTML = LINK_ICONS[item.id] || LINK_ICONS.site;
+
+    const label = document.createElement("span");
+    label.className = "about-link-label";
+    label.textContent = item.label || "";
+
+    const value = document.createElement("span");
+    value.className = "about-link-value tabular";
+    value.textContent = item.display || "";
+
+    const arrow = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    arrow.setAttribute("class", "about-link-arrow");
+    arrow.setAttribute("viewBox", "0 0 24 24");
+    arrow.setAttribute("fill", "none");
+    arrow.setAttribute("stroke", "currentColor");
+    arrow.setAttribute("stroke-width", "1.5");
+    arrow.setAttribute("stroke-linecap", "round");
+    arrow.setAttribute("stroke-linejoin", "round");
+    arrow.innerHTML = '<path d="M7 17 17 7" /><path d="M9 7h8v8" />';
+
+    row.appendChild(icon);
+    row.appendChild(label);
+    row.appendChild(value);
+    row.appendChild(arrow);
+    row.addEventListener("click", () => openExternal(row.getAttribute("data-url")));
+    return row;
+  }
+
+  function renderAboutLinks(list) {
+    const box = document.getElementById("aboutLinks");
+    if (!box) return;
+    box.innerHTML = "";
+    (list || []).forEach((item) => box.appendChild(makeLinkRow(item)));
+  }
+
+  function applyAppMeta(app) {
+    if (!app || typeof app !== "object") return;
+    stateCache.app = app;
+    const ver = app.version || "";
+    const shortName = app.short_name || "BISTRO TRAINER";
+
+    // 版本：状态栏底部与「关于」页同源（core/version.py 唯一事实源）
+    const footerVersion = document.getElementById("footerVersion");
+    const aboutVersion = document.getElementById("aboutVersion");
+    if (footerVersion) footerVersion.textContent = `${shortName} ${ver}`.trim();
+    if (aboutVersion) aboutVersion.textContent = ver || "—";
+
+    const name = document.getElementById("aboutName");
+    if (name && app.name) name.textContent = app.name;
+    const sub = document.getElementById("aboutSub");
+    if (sub && app.sub_title) sub.textContent = app.sub_title;
+    const tagline = document.getElementById("aboutTagline");
+    if (tagline && app.tagline) tagline.textContent = app.tagline;
+    const disclaimer = document.getElementById("aboutDisclaimer");
+    if (disclaimer && app.disclaimer) disclaimer.textContent = app.disclaimer;
+
+    const sponsor = app.sponsor || {};
+    const sponsorLabel = document.getElementById("sponsorLabel");
+    if (sponsorLabel && sponsor.title) sponsorLabel.textContent = sponsor.title;
+    const sponsorBtn = document.getElementById("btnSponsor");
+    if (sponsorBtn && sponsor.title) sponsorBtn.title = sponsor.title;
+    const sponsorHint = document.getElementById("sponsorHint");
+    if (sponsorHint && sponsor.hint) sponsorHint.textContent = sponsor.hint;
+
+    renderAboutLinks(app.links || []);
+  }
+
+  const btnSponsor = document.getElementById("btnSponsor");
+  if (btnSponsor) {
+    btnSponsor.addEventListener("click", () => {
+      btnSponsor.classList.add("flash-gold");
+      setTimeout(() => btnSponsor.classList.remove("flash-gold"), 260);
+      const url = (stateCache.app && stateCache.app.sponsor && stateCache.app.sponsor.url) || "";
+      openExternal(url);
+    });
+  }
 
   // ---------------- 顶栏按钮 ----------------
   const btnPin = document.getElementById("btnPin");
@@ -335,6 +463,12 @@
     if (!data) return;
     if (typeof data.version === "number") {
       stateCache.lastVersion = data.version;
+    }
+    // 版本号与「关于」内容只在变化时重渲染一次，避免 250ms 轮询重建 DOM
+    const appSig = data.app ? `${data.app.version || ""}|${(data.app.links || []).length}` : "";
+    if (appSig && appSig !== stateCache.appSig) {
+      stateCache.appSig = appSig;
+      applyAppMeta(data.app);
     }
     // 记住当前路线与下一推荐，供视图切换/一键设当前使用
     if (data.current_ending) stateCache.current_ending = data.current_ending;

@@ -97,6 +97,14 @@
             </svg>
             <span>运行日志</span>
           </button>
+          <button class="nav-item" data-page="page-about">
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 11v5.5" />
+              <path d="M12 7.8h.01" />
+            </svg>
+            <span>关于</span>
+          </button>
         </nav>
       </aside>
 
@@ -364,12 +372,63 @@
           </div>
           <div id="logBox" class="log-box tabular"></div>
         </section>
+
+        <!-- Page 6: 关于 -->
+        <section id="page-about" class="page">
+          <div class="page-header">
+            <div class="page-title">关于</div>
+            <div class="page-sub">ABOUT &amp; SUPPORT</div>
+          </div>
+
+          <!-- 区块 1 · 软件信息 -->
+          <div class="about-card about-hero">
+            <div class="about-hero-top">
+              <svg class="about-logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8 22h8" />
+                <path d="M12 15v7" />
+                <path d="M17 3H7l-1 6a6 6 0 0 0 12 0l-1-6z" />
+                <path d="M6.8 8h10.4" />
+              </svg>
+              <div class="about-title-wrap">
+                <div class="about-name" id="aboutName">DEMON BAR · BISTRO TRAINER</div>
+                <div class="about-sub" id="aboutSub">PUKEY GODDESS SHOT TRICK · CONTROL CENTER</div>
+              </div>
+              <span class="about-version-chip tabular" id="aboutVersion">v1.2</span>
+            </div>
+            <p class="about-desc" id="aboutTagline">《Pukey Goddess Shot Trick》全自动对局代打 · 11 结局路线规划 · 实时透视控制中心</p>
+            <p class="about-disclaimer" id="aboutDisclaimer">仅供个人学习与单机体验辅助使用，请勿用于任何商业或线上对抗场景。</p>
+          </div>
+
+          <!-- 区块 2 · 作者与主页（统一通过 open_external_url 拉起系统浏览器） -->
+          <div class="section-heading">
+            <span>作者与主页</span>
+            <span class="section-note">点击后用系统默认浏览器打开</span>
+          </div>
+          <div class="about-link-list" id="aboutLinks"></div>
+
+          <!-- 区块 3 · 赞助支持（官网负责弹出收款码，本地不渲染任何图片） -->
+          <div class="section-heading"><span>赞助支持</span></div>
+          <div class="sponsor-card">
+            <div class="sponsor-text">
+              <div class="sponsor-hint" id="sponsorHint">如果这个工具帮你省了不少时间，欢迎请作者喝杯酒。</div>
+            </div>
+            <button id="btnSponsor" class="sponsor-btn" type="button">
+              <svg class="sponsor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7 21h10" />
+                <path d="M12 15v6" />
+                <path d="M16.5 2H7.5L6.5 7a5.5 5.5 0 0 0 11 0l-1-5z" />
+                <path d="M6.6 6.5h10.8" />
+              </svg>
+              <span id="sponsorLabel">请作者喝杯酒 / 赞助支持</span>
+            </button>
+          </div>
+        </section>
       </main>
     </div>
 
     <!-- 底部状态栏 -->
     <footer class="statusbar">
-      <span class="tabular">BISTRO TRAINER v1.2</span>
+      <span id="footerVersion" class="tabular">BISTRO TRAINER v1.2</span>
       <span id="footerRight" class="tabular">酒馆营业中 · WebView2 GPU</span>
     </footer>
   </div>

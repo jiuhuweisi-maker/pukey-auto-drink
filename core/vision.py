@@ -10,7 +10,6 @@
 """
 
 import ctypes
-import gc
 import json
 import os
 import re as _re

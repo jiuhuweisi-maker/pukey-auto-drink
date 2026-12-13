@@ -1,36 +1,52 @@
-# ---- Python / venv ----
+# ---- Python / 虚拟环境 ----
 .venv/
 venv/
+env/
 __pycache__/
 *.py[cod]
+*$py.class
 *.egg-info/
 .pytest_cache/
+.mypy_cache/
+
+# ---- 打包产物（PyInstaller）----
+build/
+dist/
+*.spec
+*.manifest
 
 # ---- 运行时日志与现场留证 ----
 logs/
 *.log
 monitor_stdout.log
 
-# ---- 本机大体积快照 / 标定转储 ----
+# ---- 本机大体积快照 / 标定转储 / 调试截图 ----
 snap_before.json
+snap_*.json
 snap_*.npz
 diffbase_*.npz
 anchor_hits.json
 struct_hits.json
 youcands.json
-cand56.json
+cand*.json
 drink_diff.json
 raw_*.html
+_dbg_*.png
 
-# ---- 备份文件 ----
+# ---- 备份与临时文件 ----
 *.bak
 *.bak_*
 auto_drink.py.bak*
 run.*.log
+*.tmp
+*.old
+~$*
 
 # ---- 系统 / 编辑器 / Agent ----
 Thumbs.db
+Desktop.ini
 .DS_Store
 .workbuddy/
 .idea/
 .vscode/
+*.code-workspace

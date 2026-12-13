@@ -13,10 +13,11 @@ echo [1/2] 清理旧打包缓存...
 if exist "build" rmdir /s /q "build"
 if exist "dist\PukeyTrainer" rmdir /s /q "dist\PukeyTrainer"
 
-echo [2/2] 开始 PyInstaller 打包（含 ui、assets、ue4ss_bridge、pywebview、rapidocr_onnxruntime 模型）...
+echo [2/2] 开始 PyInstaller 打包（含 ui、assets、data、ue4ss_bridge、pywebview、rapidocr_onnxruntime 模型）...
 ".venv\Scripts\pyinstaller.exe" --noconfirm --onedir --windowed --name "PukeyTrainer" ^
   --add-data "ui;ui" ^
   --add-data "assets;assets" ^
+  --add-data "data;data" ^
   --add-data "ue4ss_bridge;ue4ss_bridge" ^
   --collect-all webview ^
   --collect-all rapidocr_onnxruntime ^
