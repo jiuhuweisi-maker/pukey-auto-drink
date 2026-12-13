@@ -408,12 +408,22 @@
     if (intelMode && intelMode.textContent !== modeTxt) {
       intelMode.textContent = modeTxt;
     }
-    // 严格超醉开关徽章：与后端策略严格同步
+    // 严格超醉徽章：该开关只约束「梵」，自爆灌穿路线目标是「自己」，
+    // 所以自爆路线改显示「自爆线」而不是一个看着像关掉的 OFF。
     const strictChip = document.getElementById("intelStrict");
     if (strictChip) {
       const on = Boolean(data.strict_super_drunk);
-      strictChip.textContent = on ? "严格超醉 ON" : "严格超醉 OFF";
-      strictChip.classList.toggle("on", on);
+      const selfBomb = Boolean(data.self_super_target);
+      if (selfBomb) {
+        const tgt = data.self_bomb_target;
+        strictChip.textContent = tgt ? `自爆线 ≥${tgt}（自己超醉）` : "自爆灌穿（自己超醉）";
+        strictChip.classList.add("on");
+        strictChip.title = "甜心已死：需要你自己一口喝到 ≥ 自身上限+11；严格超醉开关只针对梵，故为 OFF";
+      } else {
+        strictChip.textContent = on ? "严格超醉(防梵普通胜) ON" : "严格超醉(防梵普通胜) OFF";
+        strictChip.classList.toggle("on", on);
+        strictChip.title = "开启后禁止把梵喂进 上限~上限+10 的普通胜区，必须 ≥上限+11 才算超醉斩杀";
+      }
     }
 
     const coinStr = fmtNum(data.coins);

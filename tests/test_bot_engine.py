@@ -3731,6 +3731,16 @@ class TestClickStormSafety(unittest.TestCase):
         self.assertTrue(picked)
         self.assertEqual(st.checked_cups[picked[0]], 1, "只能喝 1° 杯，喝 5° 会落进 42~52 禁区")
 
+    def test_sweetheart_dead_is_self_super_but_not_femme_strict(self):
+        """甜心已死：目标是自己超醉(self_super_target)，严格超醉(只约束梵)必须 OFF。"""
+        cfg = bot_engine.strategy_for_ending("05_sweetheart_dead")
+        self.assertTrue(cfg.get("self_super_target"))
+        self.assertEqual(cfg.get("mode"), "super_lose")
+        self.assertFalse(
+            cfg.get("strict_super_drunk"),
+            "严格超醉只禁止把梵喂进普通胜区；自爆路线开了会把出牌锁死",
+        )
+
     def test_self_bomb_cup_available_threshold(self):
         """自爆杯门槛：单杯 >=12°（从上限-1 起跳才够 +11）；祝福叠 2 次也算。"""
         self.assertFalse(bot_engine.self_bomb_cup_available([1, 5, 5]))

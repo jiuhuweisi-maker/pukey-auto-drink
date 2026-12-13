@@ -273,6 +273,12 @@ class TrainerController:
             "strategy": strategy_cfg.get("strategy", ""),
             "strategy_note": strategy_cfg.get("note", ""),
             "strict_super_drunk": bool(strategy_cfg.get("strict_super_drunk", False)),
+            # 「严格超醉」只约束**梵**（禁止把梵喂进 max~max+10 普通胜区）；
+            # 自爆灌穿(甜心已死)的目标是**自己**，故该开关必须 OFF，
+            # 前端改用「自爆线 >=上限+11」表达，避免误读成目标搞反。
+            "self_super_target": bool(strategy_cfg.get("self_super_target", False)),
+            "self_bomb_target": (int(pmax) + 11) if strategy_cfg.get("self_super_target") and isinstance(pmax, int) else None,
+
             "next_recommend_key": next_key or "",
             "next_recommend_title": next_title,
             "next_recommend_order": next_info.get("order", 0),
