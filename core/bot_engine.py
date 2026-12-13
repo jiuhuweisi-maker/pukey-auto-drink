@@ -2060,7 +2060,7 @@ MODE_PLAYBOOK = {
     "normal_win": "稳健流：灌满梵的上限就够，不刻意拖超醉；余量 ≤4 走碎杯破局/冷静保命",
     "fast_lose": "速刷流：不出保命牌，专挑最高度杯自己喝，尽快输掉拿 BAD END",
     "farm": "刷级流：以赢为主顺带吃挑战加成，不冒险叠核爆",
-    "super_lose": "甜心已死：把祝福全叠到同一杯，专喝它把自己灌穿上限+10",
+    "super_lose": "甜心已死：把祝福全叠到同一杯，专喝它把自己灌穿上限+11",
     "spam_calm": "自我亵渎：狂用冷静削自己的上限，把回合数拖长",
 }
 
@@ -2386,7 +2386,7 @@ def render_global_thought(
     elif target_mode == "fast_lose":
         plan = "不出保命牌，专喝最高度杯，尽快把 BAD END 刷出来"
     elif target_mode == "super_lose":
-        plan = "祝福全叠同一杯，专喝它把自己灌穿上限+10"
+        plan = "祝福全叠同一杯，专喝它把自己灌穿上限+11"
     elif target_mode == "spam_calm":
         plan = "每回合优先冷静削上限，拖长回合数"
     else:
@@ -2442,7 +2442,7 @@ def render_thought(
     elif target_mode == "fast_lose":
         goal = "速刷认输：能多快结束就多快"
     elif target_mode == "super_lose":
-        goal = "把自己灌穿上限+10，走甜心已死"
+        goal = "把自己灌穿上限+11（>=自身上限+11），走甜心已死"
     elif target_mode == "spam_calm":
         goal = "狂用冷静削上限，拖到自我亵渎"
     else:
