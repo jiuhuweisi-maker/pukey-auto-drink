@@ -4356,41 +4356,42 @@ class TestCalmWhitelist(unittest.TestCase):
 
 
 class TestCheckModeNoPending(unittest.TestCase):
-    """无待处理牌但画面停在选杯界面：必须点返回退出，不能被误判成调配界面。"""
+    """坐标误点后 PENDING 与真实牌不符：用差集推断真实牌，按该牌选杯流程处理。"""
 
     def setUp(self):
         bot_engine.reset_session()
         bot_engine.PENDING_TARGET_CARD = None
-        bot_engine._NO_PENDING_BACK[0] = 0
-        bot_engine._NO_PENDING_BACK_SIG[0] = None
 
     def tearDown(self):
         bot_engine.reset_session()
 
-    def test_no_pending_back_button_exits_check_screen(self):
-        """实机 01:51：兴奋剂后停在查验界面(问号+返回+三杯)，PENDING 已清。"""
-        rect = {"left": 0, "top": 0, "width": 1920, "height": 1199}
-        img = np.zeros((1199, 1920, 3), dtype=np.uint8)
-        back = (1622, 941, 0.5)  # 实机白字兜底命中的返回按钮
-        with patch.object(bot_engine, "solid_click") as mock_click, \
-                patch.object(bot_engine, "ref_to_screen", side_effect=lambda r, x, y: (x, y)):
-            result = bot_engine.handle_check_mode(rect, img, dry=False, back_hit=back)
-        self.assertTrue(result, "应消费该帧并点返回退出，而非返回 False 落到调配分支")
-        mock_click.assert_called_once()
+    def test_infer_played_card_by_hand_diff(self):
+        """实机 01:51：决策兴奋剂，实际打出天堂地狱（2张打掉1张）。"""
+        bot_engine._HAND_BEFORE_PLAY[:] = [
+            "天堂地狱", "恶魔的祝福", "天堂地狱", "兴奋剂", "恶魔的祝福", "双杯双饮", "恶魔的祝福"
+        ]
+        bot_engine.SESSION.known_hand = [
+            {"name": n} for n in ["天堂地狱", "恶魔的祝福", "兴奋剂", "恶魔的祝福", "双杯双饮", "恶魔的祝福"]
+        ]
+        self.assertEqual(bot_engine._infer_played_select_card(), "天堂地狱")
 
-    def test_no_pending_back_throttled_after_three(self):
-        """返回按钮误命中其它界面时，连点 3 次仍无效就停手，防死循环。"""
+    def test_heaven_hell_not_treated_as_check(self):
+        """天堂地狱按自己的流程（点目标杯+抛硬币），绝不当查验点杯辨认。"""
         rect = {"left": 0, "top": 0, "width": 1920, "height": 1199}
         img = np.zeros((1199, 1920, 3), dtype=np.uint8)
-        back = (1622, 941, 0.5)
-        with patch.object(bot_engine, "solid_click"), \
+        bot_engine._HAND_BEFORE_PLAY[:] = ["天堂地狱", "兴奋剂"]
+        bot_engine.SESSION.known_hand = [{"name": "兴奋剂"}]  # 天堂地狱被打掉
+        with patch.object(bot_engine, "click_ref") as mock_cup, \
+                patch.object(bot_engine, "_hold_after_card") as mock_hold, \
+                patch.object(bot_engine, "_wait_with_skip"), \
+                patch.object(bot_engine, "to_ref", return_value=img), \
+                patch.object(bot_engine, "read_single_digit", return_value=None), \
                 patch.object(bot_engine, "ref_to_screen", side_effect=lambda r, x, y: (x, y)):
-            results = [
-                bot_engine.handle_check_mode(rect, img, dry=False, back_hit=back)
-                for _ in range(4)
-            ]
-        self.assertEqual(results, [True, True, True, False],
-                         "第 4 次应停手，避免误命中时无限点返回")
+            result = bot_engine.handle_check_mode(rect, img, dry=False, back_hit=(1622, 941, 0.5))
+        self.assertTrue(result)
+        mock_cup.assert_called_once()
+        self.assertTrue(mock_hold.called, "天堂地狱必须进入抛硬币静默期")
+        self.assertIsNone(bot_engine._PENDING_CHECK_IDX[0], "不应进入查验点杯辨认状态")
 
     def test_no_back_button_still_returns_false(self):
         """真没有返回按钮时保持保守：返回 False 交回主循环。"""

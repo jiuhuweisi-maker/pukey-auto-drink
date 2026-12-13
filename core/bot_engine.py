@@ -339,10 +339,9 @@ _FAILED_CARDS = set()
 _FAIL_ONCE = set()
 _PENDING_CHECK_IDX: List[Optional[int]] = [None]
 _PENDING_WAIT: List[int] = [0]
-# 无 pending 时点「返回」退出选杯界面的节流：连续几次界面仍不变就停手，
-# 防止 find_back_button 误命中其它界面时陷入「点返回→没变→再点」死循环。
-_NO_PENDING_BACK: List[int] = [0]
-_NO_PENDING_BACK_SIG: List[Optional[tuple]] = [None]
+# 出牌前手牌快照：用于「实际打出的牌与决策牌不一致」时（坐标点偏）反推真实牌名。
+# 只记录选杯类牌的计数，桥刷新后差集即为真正打出的那张。
+_HAND_BEFORE_PLAY: List[str] = []
 # 打出选杯类牌后的静默期：天堂地狱要抛硬币（慢动作好几秒）、碎杯破局有碎杯动画，
 # 这期间「返回」按钮还在，旧逻辑会把它当成查验界面反复点杯 → 卡死。
 _HOLD_UNTIL: List[float] = [0.0]
@@ -490,8 +489,7 @@ def reset_session() -> None:
     ROUND.reset_for_new_round()
     ROUND.round_finished = True
     _clear_pending()
-    _NO_PENDING_BACK[0] = 0
-    _NO_PENDING_BACK_SIG[0] = None
+    _HAND_BEFORE_PLAY[:] = []
     _CHECKED_CUPS.clear()
     _FAILED_CARDS.clear()
     _FAIL_ONCE.clear()
@@ -4860,6 +4858,9 @@ def _execute_duel_card_once(rect, card: dict, dry: bool = False) -> Tuple[bool, 
     except (KeyError, TypeError, ValueError):
         return False, False
 
+    # 出牌前快照：坐标误点时 PENDING 记的是决策牌，需用「出牌前−当前」手牌差集
+    # 反推实际打出的选杯类牌，才能走对的选杯流程（天堂地狱≠查验）。
+    _HAND_BEFORE_PLAY[:] = [str(c.get("name", "")) for c in known_hand()]
     click_ref(rect, cx, cy)
     is_target_card = _match_card_name(name, TARGET_SELECT_CARDS)
     is_immediate_card = _match_card_name(name, IMMEDIATE_SELECT_CARDS) and not is_target_card
@@ -5062,6 +5063,27 @@ def _wait_with_skip(rect, seconds: float, dry: bool = False) -> None:
         time.sleep(0.1)
 
 
+def _infer_played_select_card() -> Optional[str]:
+    """用出牌前后手牌差集推断真实打出的选杯类牌名。
+
+    坐标误点时「决策牌」与「实际打出的牌」会不一致（实机 01:51：决策兴奋剂、
+    实际点到天堂地狱）。此时 PENDING 记的是决策牌，不能直接拿来判断选杯流程。
+    差集 = 出牌前快照 − 当前手牌，只认选杯类牌；桥未刷新时推断为空 → 保守等下一帧。
+    """
+    if not _HAND_BEFORE_PLAY:
+        return None
+    select_names = ("查验", "恶魔的祝福", "天堂地狱", "碎杯破局")
+    before = [_canon_card_name(n) or str(n) for n in _HAND_BEFORE_PLAY]
+    after = [_canon_card_name(c.get("name", "")) for c in known_hand()]
+    for nm in before:  # 按快照顺序，优先靠前的选杯牌（与手牌左→右一致）
+        if not any(_match_card_name(nm, (s,)) for s in select_names):
+            continue
+        # 计数差：快照比当前多（可能是同名多张，如 2 张天堂地狱打掉 1 张）
+        if before.count(nm) > after.count(nm):
+            return nm
+    return None
+
+
 def handle_check_mode(rect, img, dry: bool = False, back_hit=None) -> bool:
     """选杯类卡牌（查验/恶魔的祝福/碎杯破局/天堂地狱）打出后的选杯界面（含「返回」按钮）。"""
     global PENDING_TARGET_CARD
@@ -5087,28 +5109,22 @@ def handle_check_mode(rect, img, dry: bool = False, back_hit=None) -> bool:
     # 现在：确认是选杯界面（返回按钮命中 + 画面有问号/三杯）时，即使无 pending
     # 也主动点「返回」退出，交回主循环重新判界面；只有"疑似误命中"才保守不动。
     if pending is None and _PENDING_CHECK_IDX[0] is None:
-        # 返回按钮出现即视为选杯类界面（find_back_button 已限定右下黑底白字，
-        # 主循环也用它判 CHECK_MODE）。无 pending 时绝不动杯，只点返回退出，
-        # 交回主循环重新判界面——彻底杜绝「选杯被误判成调配→狂点就是它了」。
-        if ret is not None:
-            # 节流：同一返回位置连续点 3 次仍没退出 → 判定误命中，停手交回主循环
-            sig = (int(ret[0]), int(ret[1]))
-            if _NO_PENDING_BACK_SIG[0] != sig:
-                _NO_PENDING_BACK_SIG[0] = sig
-                _NO_PENDING_BACK[0] = 0
-            if _NO_PENDING_BACK[0] >= 3:
-                if _NO_PENDING_BACK[0] == 3:
-                    log("    选杯返回连点 3 次未退出 → 判定按钮误命中，停手交回主循环")
-                    _NO_PENDING_BACK[0] = 4
-                return False
-            _NO_PENDING_BACK[0] += 1
-            if not dry:
-                x, y = ref_to_screen(rect, ret[0], ret[1])
-                solid_click(x, y)
-                time.sleep(0.5)
-            log("    选杯界面无待处理牌（PENDING 已清）→ 点“返回”退出，避免误判成调配")
+        # 实机 01:51：坐标误点导致「决策兴奋剂、实际打出天堂地狱」，PENDING 记的是
+        # 决策牌(兴奋剂→None)，画面却停在天堂地狱的选杯界面。
+        # 不能一律当查验点杯（用户 02:08 指正）——要用出牌前后手牌差集反推真实牌，
+        # 再按该牌分派到对应流程（天堂地狱=点杯+抛硬币 / 祝福=砸最高杯 / 查验=辨认）。
+        if ret is None:
+            return False
+        inferred = _infer_played_select_card()
+        if inferred is None:
+            # 差集推不出（桥还没刷新）→ 保守等下一帧，绝不当查验乱点杯
+            if not dry and _PENDING_WAIT[0] < 3:
+                _PENDING_WAIT[0] += 1
+                time.sleep(0.3)
             return True
-        return False
+        log("    [牌名推断] 决策与落点不一致：实际打出「%s」，按该牌选杯流程处理" % inferred)
+        pending = inferred  # 复用下方按牌名的分派逻辑
+        PENDING_TARGET_CARD = inferred
 
     # 1) 恶魔的祝福 -> 砸当前最高度杯（基础池就是 5°），清空 PENDING，不点返回
     if pending and _match_card_name(pending, ("恶魔的祝福",)):
@@ -5203,14 +5219,10 @@ def handle_check_mode(rect, img, dry: bool = False, back_hit=None) -> bool:
         return True
 
     if not pending and deg is not None:
-        log("    检测到返回界面但无 PENDING 且读到度数 %d —— 不点返回取消，触发熔断计数" % deg)
-        if _mark_pending_cancel():
-            if not dry:
-                x, y = ref_to_screen(rect, ret[0], ret[1])
-                solid_click(x, y)
-                time.sleep(0.6)
-            _clear_pending()
-            return True
+        # 无 pending 但读到度数：这是查验牌已经生效、正等待点杯的界面。
+        # 旧逻辑在此点返回取消 → 查验白打掉（用户 02:04 实机指正）。
+        # 现在不取消，落到下方 5225 走「选未查验杯点它辨认」，让牌真正发挥作用。
+        log("    查验界面无 PENDING 但读到度数 %d → 继续点杯辨认，不取消" % deg)
 
     if _PENDING_CHECK_IDX[0] is not None:
         _PENDING_WAIT[0] += 1
