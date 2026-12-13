@@ -2338,6 +2338,7 @@ def render_global_thought(
     margin = you_max - you_cur
     phase = _game_phase(you_cur, you_max, femme_cur, femme_max, roles, locked, state, target_mode)
     need = max(0, femme_max + 11 - femme_cur)
+    self_need = max(0, you_max + 11 - you_cur)
 
     bs = bridge_state if isinstance(bridge_state, dict) else {}
     coins = bs.get("coins")
@@ -2349,9 +2350,20 @@ def render_global_thought(
     rules = bs.get("rule_names")
     rule_txt = "、".join(str(r) for r in rules) if isinstance(rules, list) and rules else "未读到"
 
+    if target_mode == "super_lose":
+        # 自爆灌穿：超醉对象是「自己」，绝不能沿用打梵口径（实机 14:53 就是这句
+        # 「梵还差58才超醉」把运营者看懵的）。
+        phase_line = (
+            "[全局] 阶段 %s｜自己 %d/%d（距自爆超醉还差 %d）｜梵 %d/%d"
+            % (phase, you_cur, you_max, self_need, femme_cur, femme_max)
+        )
+    else:
+        phase_line = (
+            "[全局] 阶段 %s｜梵 %d/%d（还差 %d 才超醉）｜你 %d/%d（余量%d）"
+            % (phase, femme_cur, femme_max, need, you_cur, you_max, margin)
+        )
     out = [
-        "[全局] 阶段 %s｜梵 %d/%d（还差 %d 才超醉）｜你 %d/%d（余量%d）"
-        % (phase, femme_cur, femme_max, need, you_cur, you_max, margin),
+        phase_line,
         "[全局] 资源 硬币%s · 本轮更改%s · 手牌 %d/%d（%s）· 透视%s"
         % (coin_txt, free_txt, hand_n, HAND_SOFT_CAP, cap_txt, "开" if peek_active else "关"),
         "[全局] 规则 %s" % rule_txt,
@@ -2381,7 +2393,12 @@ def render_global_thought(
         plan = "按当前路线稳推"
 
     risk_bits = []
-    if margin <= 6:
+    if target_mode == "super_lose":
+        risk_bits.append(
+            "自爆窗口：需从 %d 一口到 >=%d（%d~%d 是普通死禁区，撞上就白打）"
+            % (you_cur, you_max + 11, you_max, you_max + 10)
+        )
+    elif margin <= 6:
         risk_bits.append("自己余量仅 %d，一次高度杯就可能爆" % margin)
     if locked:
         risk_bits.append("%d 张关键牌锁着（醉意不够）" % len(locked))
@@ -2455,9 +2472,18 @@ def render_thought(
             peek_active=peek_active,
         )
 
+    if target_mode == "super_lose":
+        situation = "[思考] 局势 你 %d/%d(距自爆还差%d) · 梵 %d/%d · 透视%s" % (
+            you_cur, you_max, max(0, you_max + 11 - you_cur),
+            femme_cur, femme_max, "开" if peek_active else "关",
+        )
+    else:
+        situation = "[思考] 局势 你 %d/%d(余量%d) · 梵 %d/%d(距超醉%d) · 透视%s" % (
+            you_cur, you_max, margin, femme_cur, femme_max, super_need,
+            "开" if peek_active else "关",
+        )
     return global_lines + [
-        "[思考] 局势 你 %d/%d(余量%d) · 梵 %d/%d(距超醉%d) · 透视%s"
-        % (you_cur, you_max, margin, femme_cur, femme_max, super_need, "开" if peek_active else "关"),
+        situation,
         "[思考] 目标 %s" % goal,
         "[思考] 资源 手牌%d 张 → 可用 %d：%s%s" % (len(scanned_cards), usable_n, hand_txt, lock_txt),
         "[思考] 判断 %s" % plan_reason,
@@ -2630,7 +2656,17 @@ def plan_duel_action(
         tax_active=has_active_rule("诡计税"),
         restricted=has_active_rule("限制"),
     )
-    log("    [超醉连招] 分支%s：%s" % (combo_branch, combo_reason))
+    if target_mode == "super_lose":
+        # 自爆路线的超醉对象是「自己」；这里不再打印打梵连招的「保命」分支，
+        # 否则日志会出现「自身濒死→放弃强攻先保命」与目标自相矛盾的误导。
+        _degs = sorted(int(v) for v in state.checked_cups.values())
+        _two_hi = (_degs[-1] + _degs[-2]) if len(_degs) >= 2 else (_degs[-1] if _degs else 0)
+        _ok, _tag = self_bomb_landing_ok(you_cur, _two_hi, you_max)
+        log("    [自爆灌穿] 目标=自己：%d/%d → 需一口 >=%d（禁区 %d~%d）｜最高两杯合%d° → %s"
+            % (you_cur, you_max, you_max + 11, you_max, you_max + 10, _two_hi,
+               "可自爆" if (_ok and _tag == "super") else "不够，继续垫血/攒祝福"))
+    else:
+        log("    [超醉连招] 分支%s：%s" % (combo_branch, combo_reason))
     return {
         "act": act, "card": card, "reason": reason, "thoughts": thoughts,
         "combo_branch": combo_branch, "combo_reason": combo_reason,
@@ -2837,9 +2873,15 @@ def decide_duel_card_action(
         if c is not None and state.blessed_times < 3:
             return ("use_card", c)
         c = pick("双杯双饮")
-        if c is not None and len(degs) >= 3 and you_cur + degs[0] + degs[1] >= you_max + 10:
-            state.double_drink_active = True
-            return ("use_card", c)
+        if c is not None and len(degs) >= 2:
+            # 双杯双饮 = 自己连喝两杯：按「最高两杯」估落点，且必须真正灌穿超醉线
+            # (>=上限+11) 才打。旧逻辑用最低两杯 + 上限+10，与「甜心已死」要求不符，
+            # 还会因落进 [上限,上限+10] 普通死禁区白送一局。
+            two_hi = degs[-1] + degs[-2]
+            ok, tag = self_bomb_landing_ok(you_cur, two_hi, you_max)
+            if ok and tag == "super":
+                state.double_drink_active = True
+                return ("use_card", c)
         return skip()
 
     # ===== 1. 06 自我亵渎：冷静必打，绝不出祝福核爆灌死梵 =====
@@ -3045,8 +3087,17 @@ def decide_question_cups(
             ok, _ = self_bomb_landing_ok(you_cur, int(checked[bomb]), you_max)
             if ok:
                 return [bomb]
-        # 阶段A：垫血到 [max-4, max-1]，选不越禁区且最接近蓄力区的杯
-        charge_lo, charge_hi = you_max - 4, you_max - 1
+        # 阶段A：垫血。上限要扣掉「最小杯」——垫到 max-1 时，下一轮被迫喝最小
+        # 那杯也会正好撞上限出局（实机 14:53 就卡死 41/42、三杯=[1,1,5]）。
+        # 只有真·自爆杯已就绪（能 >=max+11）才允许垫到 max-1。
+        known_degs = [int(d) for d in checked.values()]
+        min_deg = min(known_degs) if known_degs else 1
+        bomb_super_ready = (
+            bomb is not None and bomb in checked
+            and you_cur + int(checked[bomb]) >= you_max + 11
+        )
+        charge_hi = (you_max - 1) if bomb_super_ready else max(0, you_max - 1 - max(0, min_deg))
+        charge_lo = max(0, charge_hi - 3)
         cand = []
         for i, d in checked.items():
             ok, tag = self_bomb_landing_ok(you_cur, int(d), you_max)

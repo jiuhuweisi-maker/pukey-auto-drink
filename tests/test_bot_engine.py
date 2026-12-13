@@ -3674,6 +3674,55 @@ class TestClickStormSafety(unittest.TestCase):
         click_card.assert_not_called()
         confirm.assert_not_called()
 
+    def test_super_lose_thoughts_report_self_not_femme(self):
+        """自爆灌穿：日志必须报「自己」距超醉，而不是梵的 58 度（实机 14:53）。"""
+        state = bot_engine.RoundState()
+        state.checked_cups = {0: 5, 1: 1, 2: 1}
+        lines = bot_engine.render_global_thought(41, 42, 31, 78, [], state, "super_lose")
+        text = "\n".join(lines)
+        self.assertIn("自己 41/42", text)
+        self.assertIn("距自爆超醉还差 12", text)
+        self.assertNotIn("还差 58 才超醉", text)
+        self.assertIn("普通死禁区", text)
+
+    def test_super_lose_never_logs_kill_combo_branch(self):
+        """自爆路线不得再打印打梵的「分支D 保命」日志，避免目标看起来相反。"""
+        state = bot_engine.RoundState()
+        state.checked_cups = {0: 5, 1: 1, 2: 1}
+        cards = [{"name": "天堂地狱", "req": 2, "pos": (300, 900), "can_select": True}]
+        with patch.object(bot_engine, "log") as mock_log:
+            bot_engine.plan_duel_action(
+                cards, 41, 42, 31, 78, state,
+                target_mode="super_lose", peek_active=True,
+            )
+        joined = "\n".join(str(c[0][0]) for c in mock_log.call_args_list if c[0])
+        self.assertIn("[自爆灌穿] 目标=自己", joined)
+        self.assertNotIn("[超醉连招]", joined)
+
+    def test_super_lose_double_drink_requires_true_super_landing(self):
+        """双杯双饮只在「最高两杯」能灌穿 >=上限+11 时才出，绝不落进普通死区。"""
+        cards = [{"name": "双杯双饮", "req": 0, "pos": (100, 900), "can_select": True}]
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 5, 1: 1, 2: 1}
+        act, _ = bot_engine.decide_duel_card_action(
+            cards, 41, 42, 31, 78, st, target_mode="super_lose", peek_active=True)
+        self.assertEqual(act, "click_duel", "41+5+1=47 不到 53，不能双饮送普通死")
+
+        st2 = bot_engine.RoundState()
+        st2.checked_cups = {0: 20, 1: 5, 2: 1}
+        act2, card2 = bot_engine.decide_duel_card_action(
+            cards, 30, 42, 31, 78, st2, target_mode="super_lose", peek_active=True)
+        self.assertEqual(act2, "use_card")
+        self.assertEqual(card2["name"], "双杯双饮", "30+20+5=55 >= 53，该双饮自爆")
+
+    def test_super_lose_padding_keeps_min_cup_headroom(self):
+        """没有真自爆杯时，垫血上限要留出最小杯的余量，不能停在 41/42 边缘。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 5, 1: 1, 2: 1}
+        picked = bot_engine.decide_question_cups(st, 39, 42, target_mode="super_lose")
+        self.assertTrue(picked)
+        self.assertEqual(st.checked_cups[picked[0]], 1, "只能喝 1° 杯，喝 5° 会落进 42~52 禁区")
+
     def test_discard_confirm_click_uses_screen_coordinates(self):
         """回归（14:43）：确认必须按屏幕坐标点击。
 
