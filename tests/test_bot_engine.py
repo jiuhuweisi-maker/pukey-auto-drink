@@ -3674,6 +3674,28 @@ class TestClickStormSafety(unittest.TestCase):
         click_card.assert_not_called()
         confirm.assert_not_called()
 
+    def test_discard_confirm_click_uses_screen_coordinates(self):
+        """回归（14:43）：确认必须按屏幕坐标点击。
+
+        实机现象：鼠标一瞬间移到「弃牌」又弹回屏幕中部 —— 因为把参考系坐标
+        (1717,884) 直接传给了只认屏幕坐标的 solid_click。2560x1600 窗口下
+        正确值应为 (2289,1179)。
+        """
+        img = np.zeros((1199, 1920, 3), dtype=np.uint8)
+        rect = {"left": 0, "top": 0, "width": 2560, "height": 1600}
+        with patch.object(bot_engine, "detect_discard_state", return_value=(False, None, None, "")), \
+                patch.object(bot_engine, "_discard_confirm_xy", return_value=(1717, 884, "粉色块")), \
+                patch.object(bot_engine, "hover_ref"), \
+                patch.object(bot_engine, "solid_click") as click, \
+                patch.object(bot_engine, "grab", return_value=img), \
+                patch.object(bot_engine, "_discard_click_take", return_value=True), \
+                patch.object(bot_engine.time, "sleep"):
+            ok = bot_engine._click_discard_confirm_with_verify(rect, (1, 1))
+        self.assertTrue(ok)
+        x, y = click.call_args_list[0][0][:2]
+        self.assertAlmostEqual(x, 2289, delta=3, msg="必须换成屏幕坐标再点，否则点在屏幕中部")
+        self.assertAlmostEqual(y, 1179, delta=3)
+
     def test_ocr_rescue_blocked_during_discard_quiet(self):
         """弃牌刚点过 4 秒内，OCR 自救不得拿卡牌详情上的「弃牌」文字当按钮。"""
         bot_engine._LAST_DISCARD_CLICK_TS[0] = bot_engine._wall_time()

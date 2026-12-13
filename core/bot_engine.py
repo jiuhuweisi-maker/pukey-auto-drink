@@ -3603,7 +3603,10 @@ def _click_discard_confirm_with_verify(
         try:
             hover_ref(rect, x, y)
             time.sleep(0.06)
-            solid_click(x, y)
+            # solid_click 只接受屏幕坐标；这里必须传 (sx, sy)。
+            # 实机根因（14:43）：误传参考系坐标 → 悬停到按钮后又被拽回屏幕中部
+            # (1717,884) 点击，表现就是「鼠标一瞬间移到弃牌但没点下去」。
+            solid_click(sx, sy)
         except Exception as exc:
             diag_exc("discard_confirm_click_failed", exc)
             continue
