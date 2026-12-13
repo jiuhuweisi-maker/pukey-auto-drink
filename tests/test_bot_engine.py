@@ -738,16 +738,16 @@ class TestBotEngine(unittest.TestCase):
         state.checked_cups = {0: 1, 1: 2, 2: 15}
         self.assertEqual(bot_engine.decide_question_cups(state, 40, 42, target_mode="super_lose"), [2])
 
-        # 祝福杯只有 9°（40-9=31 > 上限-1）→ 永远炸不了，喝最小杯降档等待
+        # 祝福杯(9°)还没到炸线 → 留着不喝；抢血期改喝「最高的非祝福安全杯」(2°)
         st2 = bot_engine.RoundState()
         st2.blessed_cup_idx = 2
         st2.checked_cups = {0: 1, 1: 2, 2: 9}
-        self.assertEqual(bot_engine.decide_question_cups(st2, 5, 29, target_mode="super_lose"), [0])
+        self.assertEqual(bot_engine.decide_question_cups(st2, 5, 29, target_mode="super_lose"), [1])
 
-        # 无祝福、最高才 7° → 同样降档，不把 7° 当炸杯乱喝
+        # 无祝福：抢血期喝最高安全杯(7°)，不再机械喝 1°
         st3 = bot_engine.RoundState()
         st3.checked_cups = {0: 1, 1: 7, 2: 3}
-        self.assertEqual(bot_engine.decide_question_cups(st3, 5, 29, target_mode="super_lose"), [0])
+        self.assertEqual(bot_engine.decide_question_cups(st3, 5, 29, target_mode="super_lose"), [1])
 
     def test_spam_calm_prefers_calm_and_skips_bless(self):
         state = bot_engine.RoundState()
@@ -1032,9 +1032,10 @@ class TestBotEngine(unittest.TestCase):
         # 非送死模式严格按铁律：冷静 10 < 天堂地狱 30 < 兴奋剂 45 < 错乱之钟 75
         win_pick = bot_engine.decide_discard_cards(cards, 1, target_mode="super_win")[0]["name"]
         self.assertEqual(win_pick, "冷静")
-        # super_lose：自爆灌穿，兴奋剂/冷静/保命牌全弃，错乱之钟要留
+        # super_lose：自爆灌穿——纯进攻灌梵牌（错乱之钟）对 05 无用，超限第一顺位清掉；
+        # 天堂地狱是自爆组件（96 分死保），不可能先弃。
         lose_pick = bot_engine.decide_discard_cards(cards, 1, target_mode="super_lose")[0]["name"]
-        self.assertIn(lose_pick, ("兴奋剂", "冷静"))
+        self.assertIn(lose_pick, ("错乱之钟", "兴奋剂"))
         # spam_calm：冷静是核心，绝不能优先弃；错乱之钟/祝福价值低
         calm_pick = bot_engine.decide_discard_cards(cards, 1, target_mode="spam_calm")[0]["name"]
         self.assertNotEqual(calm_pick, "冷静")
@@ -3822,13 +3823,14 @@ class TestClickStormSafety(unittest.TestCase):
         self.assertEqual(sorted(picked), [0, 1], "双杯双饮要点最高两杯")
         self.assertGreaterEqual(40 + 9 + 5, 42 + 11)
 
-    def test_super_lose_no_bomb_never_approaches_limit(self):
-        """硬约束：没有自爆杯时只喝最小杯，绝不把自己垫到 41/42 必死边缘。"""
+    def test_super_lose_no_bomb_still_rush_but_never_trap(self):
+        """卡血期要尽快接近跳板区：喝最高的安全杯(5°)，但绝不踩进 42~52 禁区。"""
         st = bot_engine.RoundState()
         st.checked_cups = {0: 5, 1: 1, 2: 1}
         picked = bot_engine.decide_question_cups(st, 30, 42, target_mode="super_lose")
-        self.assertEqual(st.checked_cups[picked[0]], 1, "无炸杯只能喝 1° 杯降档等待")
-        self.assertLessEqual(30 + st.checked_cups[picked[0]], 42 - 1, "必须留出下回合余量")
+        deg = st.checked_cups[picked[0]]
+        self.assertEqual(deg, 5, "卡血期该推进最高安全杯，不再机械喝 1°")
+        self.assertLess(30 + deg, 42, "落点必须严格小于上限，绝不进禁区")
 
     def test_super_lose_with_bomb_allows_padding_toward_limit(self):
         """有真自爆杯(>=12°)时才允许往上限垫。"""
@@ -3869,6 +3871,93 @@ class TestClickStormSafety(unittest.TestCase):
         self.assertEqual(out, "")
         ocr.assert_not_called()
         click.assert_not_called()
+
+
+class TestFifthEndingSelfBurst(unittest.TestCase):
+    """05 甜心已死（自爆灌穿）三阶段运营回归。"""
+
+    def test_phase_and_thresholds(self):
+        self.assertEqual(bot_engine.self_burst_phase(10, 50), "rush")
+        self.assertEqual(bot_engine.self_burst_phase(38, 50), "pad")
+        self.assertEqual(bot_engine.self_burst_phase(50, 50), "edge")
+        self.assertEqual(bot_engine.self_burst_target(50), 61)
+        self.assertEqual(bot_engine.self_burst_trap_zone(50), (50, 60))
+
+    def test_rush_drinks_highest_safe_cup(self):
+        """阶段一：抢血期必喝最高安全杯，不再机械喝 1°。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 9, 1: 1, 2: 1}
+        picked = bot_engine.decide_question_cups(st, 7, 50, target_mode="super_lose")
+        self.assertEqual(st.checked_cups[picked[0]], 9)
+
+    def test_never_enter_trap_zone(self):
+        """任何阶段都不许让落点进 [上限, 上限+10]。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 9, 1: 5, 2: 1}
+        picked = bot_engine.decide_question_cups(st, 45, 50, target_mode="super_lose")
+        landing = 45 + st.checked_cups[picked[0]]
+        self.assertLess(landing, 50, "45+9=54 落禁区，必须改喝安全杯")
+
+    def test_pad_pushes_toward_launch_band(self):
+        """阶段二：卡血期把落点推进跳板区 [上限-4, 上限-1]。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 9, 1: 5, 2: 1}
+        picked = bot_engine.decide_question_cups(st, 42, 50, target_mode="super_lose")
+        landing = 42 + st.checked_cups[picked[0]]
+        self.assertGreaterEqual(landing, 46)
+        self.assertLessEqual(landing, 49)
+
+    def test_femme_danger_keeps_high_cup_for_self(self):
+        """防对手早死：梵快倒地时自己吃高酒，把低度留给梵。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 9, 1: 5, 2: 1}
+        picked = bot_engine.decide_question_cups(
+            st, 33, 50, target_mode="super_lose", femme_cur=45, femme_max=50
+        )
+        self.assertEqual(st.checked_cups[picked[0]], 9)
+
+    def test_burst_capacity_accounts_amp_hell_triple(self):
+        self.assertEqual(bot_engine.self_burst_capacity([5, 1, 1]), 5)
+        self.assertEqual(bot_engine.self_burst_capacity([5, 1, 1], amp=True), 10)
+        self.assertEqual(bot_engine.self_burst_capacity([5, 1, 1], triple=True), 15)
+        self.assertEqual(bot_engine.self_burst_capacity([5, 1, 1], hell=True), 9)
+        self.assertEqual(bot_engine.self_burst_capacity([9, 5, 1], has_double=True), 14)
+
+    def test_femme_near_knockout_threshold(self):
+        self.assertTrue(bot_engine.femme_near_knockout(60, 78))   # >=75%
+        self.assertTrue(bot_engine.femme_near_knockout(64, 80))   # 差 16，但 64>=60
+        self.assertTrue(bot_engine.femme_near_knockout(30, 44))   # 差 14 <=15
+        self.assertFalse(bot_engine.femme_near_knockout(30, 78))
+
+    def test_reroll_all_high_when_femme_danger(self):
+        st = bot_engine.RoundState()
+        reason: list = []
+        ok = bot_engine.should_reroll_drinks(
+            [9, 9, 5], 20, 50, st, target_mode="super_lose",
+            femme_cur=45, femme_max=50, reason=reason,
+        )
+        self.assertTrue(ok)
+        self.assertTrue(any("梵" in r for r in reason))
+
+    def test_reroll_all_low_in_rush(self):
+        st = bot_engine.RoundState()
+        ok = bot_engine.should_reroll_drinks([1, 1, 1], 7, 50, st, target_mode="super_lose")
+        self.assertTrue(ok, "全低桌抢血太慢，应换 [5,1,1]/[9,1,1]")
+
+    def test_desperate_battle_accepts_when_no_trap(self):
+        self.assertEqual(bot_engine.desperate_battle_action(10, 50, "super_lose")[0], "accept")
+        self.assertEqual(
+            bot_engine.desperate_battle_action(46, 50, "super_lose", nuke_ready=False)[0],
+            "reroll",
+        )
+
+    def test_triple_rule_super_lose(self):
+        self.assertEqual(
+            bot_engine.triple_rule_action(10, 50, target_mode="super_lose")[0], "accept"
+        )
+        self.assertEqual(
+            bot_engine.triple_rule_action(40, 50, target_mode="super_lose")[0], "reroll"
+        )
 
 
 if __name__ == "__main__":

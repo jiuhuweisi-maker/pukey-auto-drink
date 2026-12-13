@@ -280,9 +280,14 @@ _PEEK_CHECK_FIRST_SCORE = -1000
 # 仅送死模式允许覆盖；非送死模式不再按路线压低/抬高，严格走铁律表。
 KEEP_SCORE_BY_MODE: Dict[str, Dict[str, int]] = {
     "super_lose": {
-        "错乱之钟": 99, "恶魔的祝福": 95, "天堂地狱": 60,
-        "双杯双饮": 55, "呕吐之吻": 20, "叶之吻": 20,
-        "查验": 40, "兴奋剂": 5, "恶魔之肝": 5, "冷静": 5,
+        # T0 死保（自爆三件套，一张都不能丢）
+        "恶魔的祝福": 99, "双杯双饮": 98, "天堂地狱": 96,
+        # 冷静留 1 张应急（踩禁区/拖回合），不做核心死保
+        "冷静": 25,
+        "兴奋剂": 5, "恶魔之肝": 5,
+        # 纯进攻灌梵牌对 05 完全无用 → 超限弃牌第一顺位清掉
+        "错乱之钟": 5, "呕吐之吻": 5, "叶之吻": 5,
+        "查验": 5,
     },
     "fast_lose": {
         "错乱之钟": 99, "恶魔的祝福": 95, "天堂地狱": 60,
@@ -1450,6 +1455,84 @@ def self_bomb_cup_available(cups_deg, blessed_times: int = 0, has_double: bool =
     return int(blessed_times or 0) >= 2
 
 
+# ============================================================================
+# 05 甜心已死（自爆灌穿）三阶段运营阈值
+# ============================================================================
+SELF_BOMB_TRAP_SPAN = 10      # 普通战败禁区：[you_max, you_max+10]
+SELF_BOMB_TARGET_GAP = 11     # 自爆灌穿线：you_max + 11
+SELF_BOMB_RUSH_GAP = 12       # 抢血期：you_drunk < you_max - 12
+SELF_BOMB_FAST_PAD_GAP = 7    # 已备 18°+ 自爆组件时，跳板区可放宽到 you_max-7
+
+
+def self_burst_target(you_max: int) -> int:
+    """自爆灌穿线：单回合自饮后 >= 该值即达成 05。"""
+    return int(you_max) + SELF_BOMB_TARGET_GAP
+
+
+def self_burst_trap_zone(you_max: int) -> Tuple[int, int]:
+    """普通战败禁区（闭区间）：严禁任何自饮落点落进来。"""
+    return int(you_max), int(you_max) + SELF_BOMB_TRAP_SPAN
+
+
+def self_burst_phase(you_cur: int, you_max: int) -> str:
+    """三阶段：rush 极速抢血 / pad 精准卡血 / edge 已贴线（只剩自爆一条路）。"""
+    if int(you_cur) < int(you_max) - SELF_BOMB_RUSH_GAP:
+        return "rush"
+    if int(you_cur) < int(you_max):
+        return "pad"
+    return "edge"
+
+
+def femme_near_knockout(femme_cur: int, femme_max: int) -> bool:
+    """防对手早死护栏：梵 >= 上限75% 或 距倒地 <= 15 度。"""
+    fc, fm = int(femme_cur), int(femme_max)
+    if fm <= 0:
+        return False
+    return fc >= fm * 0.75 or (fm - fc) <= 15
+
+
+def self_burst_capacity(
+    cups_deg,
+    has_double: bool = False,
+    amp: bool = False,
+    hell: bool = False,
+    triple: bool = False,
+) -> int:
+    """单回合自饮最大增量（度）：单杯强化 或 双杯双饮两杯之和。
+
+    - amp  ：恶魔的祝福（对最高杯翻倍）
+    - hell ：天堂地狱（造 9° 生命之水）
+    - triple：三倍规则（5°→15°）
+    """
+    ds = sorted((int(d) for d in (cups_deg or []) if d is not None), reverse=True)
+    if not ds:
+        return 0
+    top = ds[0]
+    second = ds[1] if len(ds) >= 2 else 0
+    boosted = top
+    if hell:
+        boosted = max(boosted, 9)
+    if amp:
+        boosted = max(boosted, top * 2)
+    if triple:
+        boosted = max(boosted, top * 3)
+    cap = boosted
+    if has_double and len(ds) >= 2:
+        cap = max(cap, boosted + second)
+    return cap
+
+
+def self_burst_capacity_from_hand(hand_names, cups_deg, has_double: Optional[bool] = None) -> int:
+    """按当前手牌名 + 桌面杯度数，估算本轮能凑出的自爆增量。"""
+    names = [str(n or "") for n in (hand_names or [])]
+    if has_double is None:
+        has_double = any(_match_card_name(n, ("双杯双饮",)) for n in names)
+    amp = any(_match_card_name(n, ("恶魔的祝福",)) for n in names)
+    hell = any(_match_card_name(n, ("天堂地狱",)) for n in names)
+    triple = has_active_rule("三倍", "triple")
+    return self_burst_capacity(cups_deg, has_double=has_double, amp=amp, hell=hell, triple=triple)
+
+
 def near_death(you_drunk: int, you_max: int, cups: List[int]) -> bool:
     """自身濒死判定：you_drunk + 最安全杯(最小度数) >= you_max 即无安全杯可选。
 
@@ -1734,14 +1817,35 @@ def should_reroll_drinks(
                 return _yes("自我亵渎：高烈度桌(最低%d/最高%d)会提前撞顶，更改找[1,1,1]低度桌" % (mn, mx))
         return False
 
-    # ===== 结局05 自爆灌穿：[5,5,1] 优先留，垫血过高+全高桌且凑不够自爆→强制更改 =====
+    # ===== 结局05 自爆灌穿：抢血桌型偏好 + 防对手早死 =====
     if target_mode == "super_lose" and femme_cur is not None and femme_max is not None:
+        fc, fm = int(femme_cur), int(femme_max)
+        danger = femme_near_knockout(fc, fm)
+        cap = self_burst_capacity_from_hand(names, valid)
+        can_burst = you_cur + cap >= self_burst_target(you_max)
+        affordable = count == 0 or (coins is None or coins >= 1)
+
+        # 全低桌：[1,1,1] 没有抢血高酒，只能 1° 爬，太慢 → 换
         if mx <= 2:
+            if affordable and not can_burst:
+                return _yes(
+                    "自爆灌穿：全低桌(最高%d°)抢不动血，更改找[5,1,1]/[9,1,1]" % mx
+                )
             return False
-        if mn >= 5 and not super_nuke_ready(hand_cards, int(femme_cur), int(femme_max)):
-            affordable = count == 0 or (coins is None or coins >= 1)
+        # 全高桌：没有低度安全杯，自己不敢喝、梵一碰就倒 → 换
+        if mn >= 5:
             if affordable:
-                return _yes("自爆灌穿：全高桌且凑不够自爆超醉，强制更改找[5,5,1]防普通死")
+                if danger:
+                    return _yes(
+                        "自爆灌穿：梵仅差%d度倒地，全高桌(%d°+)会先喂死梵，强制换[5,1,1]"
+                        % (max(0, fm - fc), mn)
+                    )
+                if not can_burst:
+                    return _yes(
+                        "自爆灌穿：全高桌且凑不出自爆组件(%d°容量)，强制换[5,1,1]防普通死" % cap
+                    )
+            return False
+        # 混桌（含低度安全杯）= 自己能吃高、梵只能吃低 → 标准好桌，锁定
         return False
 
     # 诡计税：用牌要花币，金币不足时连「更改」也收紧
@@ -1853,9 +1957,19 @@ def desperate_battle_action(
     if target_mode == "spam_calm":
         return "reroll", "自我亵渎：全高酒易提前喝倒，刷新殊死一搏拖回合"
     if target_mode == "super_lose":
-        if blood_danger and not nuke_ready:
-            return "reroll", "甜心已死：临近普通死线(%d/%d)且无自爆组件，刷新殊死一搏" % (yd, ym)
-        return "accept", "甜心已死：血线安全/已备齐自爆组件，接受殊死一搏"
+        # 殊死一搏 = 全 5°+ 高酒池：只要单杯 5° 不会踩进禁区就接受，借高酒池极速抬血。
+        landing = yd + 5
+        trap_lo, trap_hi = self_burst_trap_zone(ym)
+        if landing < trap_lo or landing >= self_burst_target(ym):
+            return "accept", (
+                "甜心已死：单杯5°落点%d不踩禁区(%d~%d)，接受殊死一搏抢血"
+                % (landing, trap_lo, trap_hi)
+            )
+        if nuke_ready:
+            return "accept", "甜心已死：已备齐自爆组件，接受殊死一搏"
+        return "reroll", (
+            "甜心已死：单杯5°会落进禁区(%d~%d)且无自爆组件，刷新殊死一搏" % (trap_lo, trap_hi)
+        )
     # 常规推图 / 超醉核爆胜（含 strict_super_drunk）
     if blood_safe:
         return "accept", "殊死一搏安全血线(%d/%d<0.55 且+15<上限)：接受白嫖高酒池" % (yd, ym)
@@ -1869,13 +1983,23 @@ def triple_rule_action(
     you_max: int,
     restricted: bool = False,
     strict: bool = False,
+    target_mode: str = "",
 ) -> Tuple[str, str]:
     """「三倍」弹窗决策：度数/金币/消耗全 3 倍，下回合触发梵诡。
 
     低醉酒且有足够安全余量 → 接受（赚高额金币与高伤）；
     高醉酒或同时挂「限制」锁死保命牌 → 优先刷新防高倍数致死。
+    05 自爆路线另走一套：三倍把 5° 变 15°，只要落点不踩禁区就接受。
     """
     yd, ym = int(you_drunk), max(1, int(you_max))
+    if target_mode == "super_lose":
+        landing = yd + 15  # 三倍后单杯约 15°
+        trap_lo, trap_hi = self_burst_trap_zone(ym)
+        if landing < trap_lo or landing >= self_burst_target(ym):
+            return "accept", (
+                "三倍：单杯15°落点%d不踩禁区(%d~%d)，借高倍数抢血" % (landing, trap_lo, trap_hi)
+            )
+        return "reroll", "三倍：单杯15°会落进禁区(%d~%d)，刷新防普通死" % (trap_lo, trap_hi)
     blood_safe = yd < ym * 0.55 and yd + 15 < ym
     blood_danger = yd >= ym * 0.6 or yd + 5 >= ym
     if blood_danger:
@@ -1978,7 +2102,7 @@ def decide_rule_action(
         if "三倍" in dynamic or "triple" in dynamic:
             action, why = triple_rule_action(
                 yd, ym, restricted=restricted or has_active_rule("限制"),
-                strict=bool(strict_super_drunk),
+                strict=bool(strict_super_drunk), target_mode=target_mode,
             )
         else:
             action, why = desperate_battle_action(
@@ -2909,36 +3033,62 @@ def decide_duel_card_action(
 
     # ===== 0. 送死模式：只留自爆件 =====
     if send_death:
-        forbid = ("兴奋剂", "恶魔之肝", "冷静", "碎杯破局", "呕吐之吻", "叶之吻")
+        calm_card = pick("冷静")  # 紧急续命用；下面 forbid 会把它从常规可用池剔除
+        forbid = (
+            "兴奋剂", "恶魔之肝", "冷静", "碎杯破局", "呕吐之吻", "叶之吻",
+            "错乱之钟",  # 纯进攻/灌梵牌，对 05 完全无用
+        )
         usable = [c for c in usable if not _match_card_name(c.get("name", ""), forbid)]
         if target_mode == "fast_lose":
             return skip()
-        # 把「本轮真正能凑出的自爆容量」写进 state：单杯最高度，或双杯双饮的最高两杯之和。
-        # 少了这一步，选杯阶段在桌上只有 5/5/1 时会误判「永远炸不了」而一直喝 1°。
+
+        # 本轮真实自爆容量：单杯强化（祝福/天堂地狱/三倍）或双杯双饮两杯之和。
+        # 写回 state 供选杯阶段估算跳板点，避免「永远判没炸杯 → 一直喝 1°」。
         has_double_usable = pick("双杯双饮") is not None
-        state.bomb_capacity = self_bomb_capacity(degs, has_double=has_double_usable)
+        names_now = [str(c.get("name", "")) for c in scanned_cards]
+        cap = max(
+            self_burst_capacity_from_hand(names_now, degs, has_double=has_double_usable),
+            self_burst_capacity(degs, has_double=has_double_usable),
+        )
+        state.bomb_capacity = cap
+        target = self_burst_target(you_max)
+        trap_lo, trap_hi = self_burst_trap_zone(you_max)
+
+        # ---- 路径 A：恶魔的祝福（翻倍最高杯）→ 先把炸杯做大 ----
         c = pick("恶魔的祝福")
         if c is not None and state.blessed_times < 3:
             return ("use_card", c)
+
+        # ---- 路径 B：双杯双饮 → 两杯真能跨过上限+11 才打 ----
         c = pick("双杯双饮")
         if c is not None and len(degs) >= 2:
-            # 双杯双饮 = 自己连喝两杯：按「最高两杯」估落点，且必须真正灌穿超醉线
-            # (>=上限+11) 才打。旧逻辑用最低两杯 + 上限+10，与「甜心已死」要求不符，
-            # 还会因落进 [上限,上限+10] 普通死禁区白送一局。
             two_hi = degs[-1] + degs[-2]
-            ok, tag = self_bomb_landing_ok(you_cur, two_hi, you_max)
-            if ok and tag == "super":
+            if you_cur + two_hi >= target:
                 state.double_drink_active = True
+                log(
+                    "    [自爆灌穿] 双杯双饮 %d+%d=%d → %d >= %d，一口灌穿"
+                    % (degs[-1], degs[-2], two_hi, you_cur + two_hi, target)
+                )
                 return ("use_card", c)
-        # 既没祝福可叠、又炸不了时：先拍「天堂地狱」造一杯 9°。
-        # 否则桌上永远只有 5/5/1，容量永远 <12°，只能一直喝 1° 干等
-        # （实机 15:22 的手牌里明明有天堂地狱却从不出，就是这个原因）。
-        if not state.brew_done and max_deg < 9:
+
+        # ---- 路径 A2：天堂地狱造 9°（桌上没有高杯时，别让整局只有 5/5/1）----
+        if not state.brew_done and max_deg < 9 and not any(d >= 12 for d in degs):
             c = pick("天堂地狱")
             if c is not None:
                 state.brew_done = True
                 log("    [自爆灌穿] 桌上最高仅 %d°，先拍「天堂地狱」造 9° 炸杯" % max_deg)
                 return ("use_card", c)
+
+        # ---- 紧急续命：任何一杯都会踩进禁区 → 冷静是唯一能抬上限/降醉的牌 ----
+        if degs and all(
+            not self_bomb_landing_ok(you_cur, int(d), you_max)[0] for d in degs
+        ):
+            if calm_card is not None:
+                log(
+                    "    [自爆灌穿] 无安全杯(你=%d/%d，杯=%s，禁区%d~%d) → 打「冷静」紧急续命"
+                    % (you_cur, you_max, degs, trap_lo, trap_hi)
+                )
+                return ("use_card", calm_card)
         return skip()
 
     # ===== 1. 06 自我亵渎：冷静必打，绝不出祝福核爆灌死梵 =====
@@ -3111,6 +3261,8 @@ def decide_question_cups(
     target_mode: str = "super_win",
     want_gain: int = 0,
     target_req: int = 0,
+    femme_cur: Optional[int] = None,
+    femme_max: Optional[int] = None,
 ) -> List[int]:
     """问号选杯决策：返回要点击的杯索引列表。
 
@@ -3133,79 +3285,95 @@ def decide_question_cups(
             return [max_idx]
         return [1]
 
-    # 结局05 自爆灌穿（甜心已死）：两阶段状态机 + 硬约束
-    #   阶段B 斩杀：存在能一口 >=上限+11 的杯 → 立刻喝它（炸杯没到线绝不提前喝掉）；
-    #   阶段A 垫血：有可自爆杯才允许贴上限；没有则**降档等待**，只喝最小安全杯；
-    #   全程禁止落点进 [上限, 上限+10]（普通死禁区）。
+    # 结局05 自爆灌穿（甜心已死）三阶段状态机
+    #   ① rush ：极速抢血——喝「最高的安全杯」，把低度杯留给梵（严禁机械喝 1°）；
+    #   ② pad  ：精准卡血——落点推进 [上限-4, 上限-1]（备齐 18°+ 组件可放宽到 -7）；
+    #   ③ burst：一口灌穿——单杯 / 双杯双饮 >= 上限+11 立刻出手。
+    #   全程硬禁 [上限, 上限+10] 普通死禁区。
     if target_mode == "super_lose":
         known = {int(i): int(d) for i, d in checked.items()}
         known_degs = list(known.values())
-        min_deg = min(known_degs) if known_degs else 1
-        # 本轮真实自爆容量：出牌阶段按手牌写入（双杯双饮时=最高两杯之和）。
+        # 本轮真实自爆容量：出牌阶段按手牌写入（含祝福/天堂地狱/三倍/双杯双饮）。
         cap = max(
             int(getattr(state, "bomb_capacity", 0) or 0),
-            self_bomb_capacity(known_degs, has_double=state.double_drink_active),
+            self_burst_capacity(known_degs, has_double=state.double_drink_active),
         )
-        bomb_ready = (cap >= SELF_BOMB_MIN_CUP) or (state.blessed_times >= 2)
+        target = self_burst_target(you_max)
+        trap_lo, trap_hi = self_burst_trap_zone(you_max)
+        phase = self_burst_phase(you_cur, you_max)
+        danger = (
+            femme_near_knockout(femme_cur, femme_max)
+            if (femme_cur is not None and femme_max is not None)
+            else False
+        )
 
-        # ---- 双杯双饮：必须一次点两杯，优先能灌穿的最高两杯 ----
+        def _safe(d) -> bool:
+            return self_bomb_landing_ok(you_cur, int(d), you_max)[0]
+
+        # ---- 双杯双饮：必须一次点两杯 ----
         if state.double_drink_active and len(known) >= 2:
-            pairs = [(a, b, known[a] + known[b])
-                     for a in known for b in known if a < b]
-            supers = [t for t in pairs if you_cur + t[2] >= you_max + 11]
+            pairs = [(a, b, known[a] + known[b]) for a in known for b in known if a < b]
+            supers = [t for t in pairs if you_cur + t[2] >= target]
             if supers:
                 supers.sort(key=lambda t: -t[2])
                 return [supers[0][0], supers[0][1]]
-            pairs.sort(key=lambda t: -t[2])
-            return [pairs[0][0], pairs[0][1]]
+            safe_pairs = [t for t in pairs if you_cur + t[2] < you_max]
+            pool = safe_pairs or pairs
+            pool.sort(key=lambda t: -t[2])
+            return [pool[0][0], pool[0][1]]
 
-        # ---- 阶段B：哪一杯能一口灌穿？优先祝福杯，其次任意最高杯 ----
-        supers = [(i, int(d)) for i, d in known.items()
-                  if you_cur + int(d) >= you_max + 11]
+        # ---- burst 单杯灌穿：优先祝福杯，其次任意可炸杯 ----
+        supers = sorted(
+            ((i, int(d)) for i, d in known.items() if you_cur + int(d) >= target),
+            key=lambda t: -t[1],
+        )
         if supers:
             bomb = state.blessed_cup_idx
             if bomb in known and any(i == bomb for i, _ in supers):
                 return [bomb]
-            # 祝福杯此刻还炸不了 → 先留着，绝不提前喝掉浪费祝福
-            supers = [(i, d) for i, d in supers if i != bomb]
-            if supers:
-                supers.sort(key=lambda t: -t[1])
-                return [supers[0][0]]
+            leftovers = [(i, d) for i, d in supers if i != bomb]
+            if leftovers:
+                return [leftovers[0][0]]
 
-        # ---- 阶段A：垫血 / 降档 ----
-        if bomb_ready:
-            # 精确起跳点：喝完炸杯正好到「上限+11」，不多垫一杯浪费余量。
-            takeoff = you_max + 11 - cap if cap > 0 else you_max - 1
-            charge_hi = max(0, min(you_max - 1, takeoff))
-        else:
-            # 硬约束：没有任何组合能到「上限+11」时绝不贴上限，
-            # 保持在「再喝最小杯仍 < 上限」的位置，降档等祝福/等更高度杯。
-            charge_hi = max(0, you_max - 1 - max(0, min_deg))
-        charge_lo = max(0, charge_hi - 3)
-        cand = []
-        for i, d in checked.items():
-            ok, _tag = self_bomb_landing_ok(you_cur, int(d), you_max)
-            if not ok:  # 落进普通死禁区，绝不喝
-                continue
-            cand.append((i, you_cur + int(d)))
-        if cand:
-            if not bomb_ready:
-                below = [t for t in cand if t[1] <= charge_hi]
-                pool = below or cand
-                pool.sort(key=lambda t: (t[1], t[0]))   # 最小抬升=最长待机
-                return [pool[0][0]]
-            cand.sort(key=lambda t: (0 if charge_lo <= t[1] <= charge_hi else 1,
-                                     abs(t[1] - (charge_lo + charge_hi) // 2)))
+        cand = [(i, you_cur + int(d)) for i, d in known.items() if _safe(d)]
+        # 祝福/炸杯留到 burst：没到线之前绝不提前喝掉，否则祝福等于白叠
+        bomb_idx = state.blessed_cup_idx
+        if bomb_idx in known and len(cand) > 1 and you_cur + known[bomb_idx] < target:
+            reserved = [t for t in cand if t[0] != bomb_idx]
+            if reserved:
+                cand = reserved
+
+        # ---- ① rush：抢血，自己吃最高安全杯（低度留给梵）----
+        # 对手接近倒地时同样只敢吃高的：把低度杯留给梵，避免它先倒。
+        if cand and (phase == "rush" or danger):
+            cand.sort(key=lambda t: (-t[1], t[0]))
             return [cand[0][0]]
+
+        # ---- ② pad：精准推进跳板区 ----
+        if cand:
+            fast = cap >= 18
+            lo = max(0, (you_max - SELF_BOMB_FAST_PAD_GAP) if fast else (you_max - 4))
+            hi = you_max - 1
+            in_band = [t for t in cand if lo <= t[1] <= hi]
+            if in_band:
+                mid = (lo + hi) / 2.0
+                in_band.sort(key=lambda t: (abs(t[1] - mid), t[0]))
+                return [in_band[0][0]]
+            below = [t for t in cand if t[1] < lo]
+            if below:
+                below.sort(key=lambda t: (-t[1], t[0]))  # 尽量快接近跳板区
+                return [below[0][0]]
+            cand.sort(key=lambda t: (t[1], t[0]))
+            return [cand[0][0]]
+
         # 未探明：优先喝未知杯赌安全，绝不盲喝已知会撞顶的
         unknown_cups = [i for i in all_cups if i not in checked]
         if unknown_cups:
             return [unknown_cups[0]]
-        if checked:
-            safe = [i for i, d in checked.items()
-                    if self_bomb_landing_ok(you_cur, int(d), you_max)[0]]
+        if known:
+            safe = [i for i, d in known.items() if _safe(d)]
             if safe:
-                return [min(safe, key=lambda i: checked[i])]
+                return [min(safe, key=lambda i: known[i])]
         return [1]
 
     # 结局06 自我亵渎：挑已知的可靠最低度杯拖回合（避免提前结束）
@@ -4748,9 +4916,11 @@ def handle_question_cups(
             "    [甜点区] you_cur=%d < 目标门槛=%d 且余量=%d → 垫度数解锁核心牌（不优先喝水）"
             % (pcur, _target_req, pcap - pcur)
         )
+    dcur, dcap = state.get("demon", (0, 0)) if isinstance(state, dict) else (0, 0)
     cups = decide_question_cups(
         ROUND, pcur, pcap, target_mode=target_mode,
         want_gain=want_gain, target_req=_target_req,
+        femme_cur=dcur, femme_max=dcap,
     )
     mode = (
         "速刷战败"
