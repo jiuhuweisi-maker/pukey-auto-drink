@@ -3748,6 +3748,39 @@ class TestClickStormSafety(unittest.TestCase):
         self.assertFalse(bot_engine.self_bomb_cup_available([], 0))
         self.assertTrue(bot_engine.self_bomb_cup_available([], 2))
 
+    def test_super_lose_brews_hell_gate_when_no_bomb(self):
+        """无祝福、桌上最高只有 5° 时，应拍「天堂地狱」造 9° 杯，而不是干等喝 1°。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 5, 1: 5, 2: 1}
+        cards = [{"name": "天堂地狱", "req": 2, "pos": (100, 900), "can_select": True}]
+        act, card = bot_engine.decide_duel_card_action(
+            cards, 20, 50, 31, 78, st, target_mode="super_lose", peek_active=True)
+        self.assertEqual(act, "use_card")
+        self.assertEqual(card["name"], "天堂地狱")
+        self.assertTrue(st.brew_done)
+        # 同回合不重复拍；桥数据滞后也不会连拍
+        act2, _ = bot_engine.decide_duel_card_action(
+            cards, 20, 50, 31, 78, st, target_mode="super_lose", peek_active=True)
+        self.assertEqual(act2, "click_duel")
+
+    def test_super_lose_double_bomb_counts_two_cups(self):
+        """有双杯双饮(容量14°)时，应按精确起跳点垫 9° 杯，而不是一直喝 1°。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 9, 1: 5, 2: 1}
+        st.bomb_capacity = 14
+        picked = bot_engine.decide_question_cups(st, 30, 42, target_mode="super_lose")
+        self.assertEqual(len(picked), 1)
+        self.assertEqual(st.checked_cups[picked[0]], 9, "容量够 12° 时该垫 9° 杯")
+
+    def test_super_lose_double_drink_clicks_two_cups(self):
+        """双杯双饮生效时必须点两杯，且选能一次灌穿的最高两杯。"""
+        st = bot_engine.RoundState()
+        st.checked_cups = {0: 9, 1: 5, 2: 1}
+        st.double_drink_active = True
+        picked = bot_engine.decide_question_cups(st, 40, 42, target_mode="super_lose")
+        self.assertEqual(sorted(picked), [0, 1], "双杯双饮要点最高两杯")
+        self.assertGreaterEqual(40 + 9 + 5, 42 + 11)
+
     def test_super_lose_no_bomb_never_approaches_limit(self):
         """硬约束：没有自爆杯时只喝最小杯，绝不把自己垫到 41/42 必死边缘。"""
         st = bot_engine.RoundState()
