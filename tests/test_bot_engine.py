@@ -45,6 +45,40 @@ from core.endings_data import (
 from ue4ss_bridge.client import UE4SSBridgeClient
 
 
+# ---------------------------------------------------------------------------
+# 测试沙箱：跑单测绝不能动用户的真实鼠标 / 抢窗口焦点
+# ---------------------------------------------------------------------------
+# 事故原因：部分用例只 mock 了 solid_click / click_ref，但 handle_discard 与
+# _discard_confirm_xy 内部还会调 hover_ref(...) 和 focus_game_window(...)，
+# 它们会走 _set_cursor_pos → SetCursorPos 真实移动光标，甚至 Alt 抖动抢焦点。
+_MOUSE_GUARDS = []
+
+
+def setUpModule():
+    global _MOUSE_GUARDS
+    noop = lambda *a, **k: None  # noqa: E731
+    _MOUSE_GUARDS = [
+        # 所有光标移动的唯一收敛点
+        patch.object(vision, "_set_cursor_pos", noop),
+        patch.object(vision.pyautogui, "moveTo", noop),
+        patch.object(vision.pyautogui, "mouseDown", noop),
+        patch.object(vision.pyautogui, "mouseUp", noop),
+        patch.object(vision.pyautogui, "click", noop),
+        patch.object(vision.pyautogui, "keyDown", noop),
+        patch.object(vision.pyautogui, "keyUp", noop),
+        # 抢焦点（Alt 抖动 + SetForegroundWindow）
+        patch.object(bot_engine, "focus_game_window", noop),
+    ]
+    for p in _MOUSE_GUARDS:
+        p.start()
+
+
+def tearDownModule():
+    for p in _MOUSE_GUARDS:
+        p.stop()
+    _MOUSE_GUARDS.clear()
+
+
 class TestBotEngine(unittest.TestCase):
     def setUp(self):
         self._orig_base_dir = bot_engine.BASE_DIR
@@ -3543,6 +3577,13 @@ class TestV5SuperComboAndUIPayload(unittest.TestCase):
 
 class TestClickStormSafety(unittest.TestCase):
     """实机「游戏崩溃 + 鼠标乱飞」事故的回归闸门：任何兜底都不得叠加点。"""
+
+    def test_input_sandbox_disables_real_mouse(self):
+        """回归（15:28）：跑单测绝不能抢用户鼠标/焦点。"""
+        self.assertEqual(vision._set_cursor_pos.__name__, "<lambda>")
+        self.assertEqual(vision.pyautogui.mouseDown.__name__, "<lambda>")
+        self.assertEqual(vision.pyautogui.mouseUp.__name__, "<lambda>")
+        self.assertEqual(bot_engine.focus_game_window.__name__, "<lambda>")
 
     def setUp(self):
         bot_engine.reset_session()
