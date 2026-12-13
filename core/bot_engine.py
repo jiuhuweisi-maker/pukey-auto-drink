@@ -287,7 +287,9 @@ _COMBO_NEED: Dict[str, int] = {
 # 核心爆发牌：永不因「库存冗余」降分，必须死保。
 _CORE_BURST_CARDS = ("恶魔的祝福", "双杯双饮", "天堂地狱", "呕吐之吻", "叶之吻", "碎杯破局")
 _REDUNDANCY_PENALTY = 40  # 冗余张降分力度（保留分越低越先弃）
-# 透视下查验绝对第一顺位（压过恶醉 0 / 冷静 3）
+# 透视下查验绝对第一顺位（压过恶醉 0）。
+# 非06路线的冷静也复用这个分值 → 与透视查验同级、满手牌第一时间清掉；
+# 06 spam_calm 冷静死保 100（见 _get_keep_score）。
 _PEEK_CHECK_FIRST_SCORE = -1000
 
 # 仅送死模式允许覆盖；非送死模式不再按路线压低/抬高，严格走铁律表。
@@ -751,9 +753,10 @@ def _get_keep_score(
 ) -> int:
     """弃牌保留分铁律：分越低越先弃。
 
-    - 恶醉/宿醉 0 → 冷静 3 → 查验 5(透视开) / 75(透视关) → …
-    - 06 spam_calm 下冷静 100 死保（唯一例外）
-    - 续航牌（冷静/恶魔之肝/兴奋剂）按醉酒比例动态调权：
+    - 非06路线：冷静 = -1000（与透视查验同级，最高优先弃，第一时间扔掉）
+    - 恶醉/宿醉 0 → 查验 5(透视开) / 75(透视关) → …
+    - 06 spam_calm 下冷静 100 死保（唯一例外，永不被弃）
+    - 续航牌（恶魔之肝/兴奋剂）按醉酒比例动态调权：
       <60% 维持低分先弃；>=70% 拉高至仅次碎杯破局，防危急误弃。
     - 只有送死模式才用 KEEP_SCORE_BY_MODE 覆盖
     """
@@ -762,6 +765,12 @@ def _get_keep_score(
     # 06 结局自我亵渎：冷静是核心，死保不弃（优先级最高，覆盖一切）
     if target_mode == "spam_calm" and "冷静" in name:
         return 100
+
+    # 非06路线：冷静永远扣上限+降醉意（毒药），与「透视查验」同级最高优先弃。
+    # 用 -1000 压过铁律表与续航动态调权，确保满手牌时第一时间扔掉、不占格子。
+    # （06 分支已在上面 return 100，不会被这里命中。）
+    if "冷静" in name:
+        return _PEEK_CHECK_FIRST_SCORE
 
     # 恶醉废牌固定最先弃，不受路线表干扰
     if "恶醉" in name or "宿醉" in name:
@@ -2806,7 +2815,9 @@ def _reinforce_action(
             state,
             target_mode=target_mode,
             peek_active=peek_active,
-            prefer_calm=prefer_calm,
+            # 06 自我亵渎由 prefer_calm 或 spam_calm 标记；必须透传，
+            # 否则增援层会把 06 的冷静也一并否决（冷静白名单唯一放行 06）。
+            prefer_calm=prefer_calm or target_mode == "spam_calm",
             coins=coins,
         )
     else:
@@ -3031,6 +3042,20 @@ def decide_duel_card_action(
     ]
     # 「限制」梵谕：只认桥 can_select=True 的解锁牌，且严守原出牌阈值。
     usable = restriction_unlocked_only(usable)
+
+    # ===== 冷静牌路线白名单（唯一放行 06 自我亵渎 / spam_calm）=====
+    # 冷静效果：永久扣自身上限 + 降醉酒度。对除 06 外的所有路线都是**毒药**——
+    # 上限被削后手牌度数门槛(req)可能永远够不到 → 核心牌全锁死 → 卡局。
+    # 实机教训：super_win 下「濒死兜底」把冷静当第一求生牌打出，扣上限后手牌门槛卡死。
+    # 这里在候选池最顶层一票否决：非 06 路线无论如何都拿不到冷静，
+    # 之后所有分支（濒死兜底/绝境保命/自爆续命/06）的 pick("冷静") 自然全部落空。
+    calm_allowed = (target_mode == "spam_calm") or bool(prefer_calm)
+    if not calm_allowed:
+        blocked_calm = [c for c in usable if "冷静" in str(c.get("name", ""))]
+        if blocked_calm:
+            log("    [冷静白名单] 非06路线(%s)硬性禁用冷静：已从出牌候选剔除 %d 张"
+                % (target_mode, len(blocked_calm)))
+            usable = [c for c in usable if "冷静" not in str(c.get("name", ""))]
     send_death = target_mode in ("fast_lose", "super_lose")
     gain_phase = (  # 垫度数期：还没到目标门槛且血线安全
         not send_death and target_mode != "spam_calm"
@@ -3055,15 +3080,16 @@ def decide_duel_card_action(
 
     # ===== 自身濒死必死兜底序列（赢牌路线）=====
     # you_drunk + 最小杯 >= you_max：进场即无安全杯，放弃进攻，逐级求生：
-    #   冷静/减醉回血续航 → 碎杯破局 → 重置换桌 → 天堂地狱赌-3水 → 错乱之钟搏翻转
+    #   碎杯破局 → 重置换桌 → 天堂地狱赌-3水 → 错乱之钟搏翻转
+    # 冷静已从候选池顶层剔除（非06禁用），原第一位的「冷静求生」会永久扣上限、
+    # 削醉意并把核心牌门槛顶到够不到，比撞顶更糟，故绝不加入兜底序列。
     dying = (not send_death) and near_death(you_cur, you_max, eff_degs)
     if dying:
         rescue_order = (
-            ("冷静",),          # 1. 减醉/回血续航，先把自身拉回安全线
-            ("碎杯破局",),      # 2. 跳过自身选杯
-            ("重置一饮", "重置枪一饮"),  # 3. 换桌
-            ("天堂地狱",),      # 4. 赌 -3° 水绝地求生
-            ("错乱之钟",),      # 5. 最后搏翻转
+            ("碎杯破局",),      # 1. 跳过自身选杯（不动上限，最安全）
+            ("重置一饮", "重置枪一饮"),  # 2. 换桌
+            ("天堂地狱",),      # 3. 赌 -3° 水绝地求生
+            ("错乱之钟",),      # 4. 最后搏翻转
         )
         for keys in rescue_order:
             rc = pick(*keys)
@@ -3207,8 +3233,9 @@ def decide_duel_card_action(
         c = pick("碎杯破局")
         if c is not None:
             return ("use_card", c)
-        # 无碎杯：冷静续命（喝最低杯后仍在安全线内才值得）
-        if not gain_phase and you_cur - 8 + min_deg < you_max - 3:
+        # 无碎杯：非06路线冷静已被顶层否决（扣上限=慢性自杀），此处 pick 必然落空；
+        # 保留分支仅为 06 自我亵渎（spam_calm）服务——该路线冷静是核心，走 §1 必打。
+        if calm_allowed and not gain_phase and you_cur - 8 + min_deg < you_max - 3:
             c = pick("冷静")
             if c is not None:
                 return ("use_card", c)
@@ -3378,6 +3405,7 @@ def decide_duel_card_action(
             return ("use_card", c)
 
     # 贴边保命兜底：限制梵谕下，安全桌(如[5,1,1])不为出牌浪费碎杯破局，直接对决喝1°
+    # 冷静仅在 06 白名单下才留在候选池；非06已在顶层剔除，pick("冷静") 必然落空。
     if margin <= 4:
         for key in ("碎杯破局", "恶魔之肝", "兴奋剂", "冷静"):
             if (has_active_rule("限制") and _match_card_name(key, ("碎杯破局",))
