@@ -52,10 +52,17 @@ from ue4ss_bridge.client import UE4SSBridgeClient
 # _discard_confirm_xy 内部还会调 hover_ref(...) 和 focus_game_window(...)，
 # 它们会走 _set_cursor_pos → SetCursorPos 真实移动光标，甚至 Alt 抖动抢焦点。
 _MOUSE_GUARDS = []
+_LOG_TMP = []
 
 
 def setUpModule():
     global _MOUSE_GUARDS
+    # 单测绝不许写生产 run.log：否则合成数据会混进用户现场日志，越查越乱。
+    # （实机 18:52 的「point_screen==point_ref / 三杯=[1,5,5]」就是测试噪声）
+    import tempfile
+
+    _LOG_TMP.append(tempfile.TemporaryDirectory())
+    bot_engine.BASE_DIR = _LOG_TMP[0].name
     noop = lambda *a, **k: None  # noqa: E731
     _MOUSE_GUARDS = [
         # 所有光标移动的唯一收敛点
@@ -77,6 +84,10 @@ def tearDownModule():
     for p in _MOUSE_GUARDS:
         p.stop()
     _MOUSE_GUARDS.clear()
+    if _LOG_TMP:
+        bot_engine.BASE_DIR = ROOT_DIR
+        _LOG_TMP[0].cleanup()
+        _LOG_TMP.clear()
 
 
 class TestBotEngine(unittest.TestCase):
