@@ -228,6 +228,22 @@ _OK_POPUP_STATE = {"streak": 0, "cooldown_until": 0.0}
 IMMEDIATE_SELECT_CARDS = ("双杯双饮", "呕吐之吻", "叶之吻", "碎杯破局", "错乱之钟")
 TARGET_SELECT_CARDS = ("查验", "恶魔的祝福", "碎杯破局", "天堂地狱")
 
+# ---------------- 单回合连招（铺垫牌可连打 / 终结牌收尾）----------------
+# 铺垫牌：打完**不结束出牌阶段**，可以同回合连续打出多张（造酒→翻倍→减伤）。
+COMBO_SETUP_CARDS = (
+    "天堂地狱", "恶魔的祝福", "冷静", "兴奋剂", "恶魔之肝",
+    "重置一饮", "重置枪一饮", "查验",
+)
+# 终结牌：点完立刻进入选杯环节（或其自身就是本回合最后一张），必须放在连招最后。
+COMBO_FINISHER_CARDS = ("错乱之钟", "双杯双饮", "呕吐之吻", "叶之吻", "碎杯破局")
+# 单回合连招张数上限：防「点了没生效→无限重打」把一回合拖死。
+COMBO_MAX_CARDS_PER_TURN = 6
+# 每张铺垫牌之后，等动画/点杯交互结算回对决界面的最长等待（秒）。
+# 天堂地狱最坏链条 = 点杯 0.6 + 等抛币 1.35 + 人工点停 5.0 + 结算 2.0 ≈ 9s，留余量。
+COMBO_SETTLE_TIMEOUT = 12.0
+# 整条连招的总耗时上限：超了就收手进入选杯，绝不把一帧 tick 拖成几十秒。
+COMBO_TOTAL_TIMEOUT = 25.0
+
 # ---------------- 弃牌保留分铁律 ----------------
 # 分越低越先弃。非送死模式严格按此表；送死模式（fast_lose/super_lose）
 # 才允许用 KEEP_SCORE_BY_MODE 覆盖，且 06 spam_calm 的冷静死保 100。
@@ -1230,6 +1246,61 @@ def combo_tax_budget(cards: List[dict], coins: Optional[int]) -> Tuple[int, bool
     if coins is None:
         return need, True  # 金币未知不臆断
     return need, int(coins) >= need
+
+
+def card_is_finisher(card: Optional[dict]) -> bool:
+    """终结牌：点完立即进选杯（或本回合最后一张），必须放在连招末尾。"""
+    if not isinstance(card, dict):
+        return False
+    return _match_card_name(str(card.get("name", "")), COMBO_FINISHER_CARDS)
+
+
+def card_is_setup(card: Optional[dict]) -> bool:
+    """铺垫牌：打完不结束出牌阶段，可同回合连打（造酒/翻倍/减伤/过牌）。"""
+    if not isinstance(card, dict):
+        return False
+    return _match_card_name(str(card.get("name", "")), COMBO_SETUP_CARDS)
+
+
+def combo_setup_pending(
+    usable: List[dict],
+    degs: List[int],
+    you_max: int,
+    state: "RoundState",
+    target_mode: str = "super_win",
+) -> bool:
+    """手里是否还有「必须先进」的铺垫牌（造酒/翻倍）。
+
+    终结牌（错乱之钟/双杯双饮/呕吐之吻）一旦点下去就直接进选杯，后续的
+    天堂地狱/恶魔的祝福再也没机会打 → 实机经常「先手砸终结牌，造酒步骤被跳过」。
+    这里只做保守判断：真有可用的造酒/首次翻倍牌在场时才要求让位；
+    终结牌自己能一击达成目标时不受此限（由调用方用 wins 参数放行）。
+    """
+    ds = [int(d) for d in (degs or []) if d is not None]
+    hi = max(ds) if ds else 0
+    brew_done = bool(getattr(state, "brew_done", False))
+    blessed = int(getattr(state, "blessed_times", 0) or 0)
+    for c in usable or []:
+        name = str(c.get("name", ""))
+        if _match_card_name(name, ("天堂地狱",)):
+            need_hi = 9 if target_mode in ("fast_lose", "super_lose") else 8
+            if not brew_done and hi < need_hi:
+                return True
+        elif _match_card_name(name, ("恶魔的祝福",)):
+            # 首次翻倍：把最高杯做大，后面整套连招的合计增量才够
+            if blessed < 1 and hi < 15:
+                return True
+    return False
+
+
+def combo_card_tax_ok(card: dict, coins_left: Optional[int]) -> Tuple[bool, int, str]:
+    """逐张税费校验：返回 (够不够, 本张税, 说明)。金币未知时一律放行。"""
+    if not has_active_rule("诡计税") or coins_left is None:
+        return True, 0, ""
+    cost = card_tax_cost(card)
+    if int(coins_left) < cost:
+        return False, cost, "诡计税金币%d<本张税%d" % (int(coins_left), cost)
+    return True, cost, ""
 
 
 def super_combo_branch(
@@ -3047,12 +3118,25 @@ def decide_duel_card_action(
         target = self_burst_target(you_max)
         trap_lo, trap_hi = self_burst_trap_zone(you_max)
 
-        # ---- 路径 A：恶魔的祝福（翻倍最高杯）→ 先把炸杯做大 ----
-        c = pick("恶魔的祝福")
-        if c is not None and state.blessed_times < 3:
-            return ("use_card", c)
+        # ---- 连招顺序铁律：① 造酒（天堂地狱）→ ② 翻倍（祝福，可连打）→ ③ 双杯收尾 ----
+        # 旧顺序把「祝福」放在最前，会先把 5° 翻成 10° 再想去造 9°，白扔一次翻倍；
+        # 也可能在造酒前就点双杯双饮（终结牌）直接进选杯，整套连招断在半路。
+        # ① 造酒：桌上没有 >=9° 高杯时先拍天堂地狱（每回合一次）
+        if not state.brew_done and max_deg < 9 and not any(d >= 12 for d in degs):
+            c = pick("天堂地狱")
+            if c is not None:
+                state.brew_done = True
+                log("    [自爆灌穿] 桌上最高仅 %d°，先拍「天堂地狱」造 9° 炸杯" % max_deg)
+                return ("use_card", c)
 
-        # ---- 路径 B：双杯双饮 → 两杯真能跨过上限+11 才打 ----
+        # ② 翻倍：还没到斩杀线就继续叠祝福（可同回合连打多张，5°→10°→20°）
+        can_burst_now = you_cur + max_deg >= target
+        if not can_burst_now and (not degs or max_deg >= 5):
+            c = pick("恶魔的祝福")
+            if c is not None and state.blessed_times < 3:
+                return ("use_card", c)
+
+        # ③ 双杯双饮：两杯真能跨过自爆线才打（终结牌，放最后）
         c = pick("双杯双饮")
         if c is not None and len(degs) >= 2:
             two_hi = degs[-1] + degs[-2]
@@ -3062,14 +3146,6 @@ def decide_duel_card_action(
                     "    [自爆灌穿] 双杯双饮 %d+%d=%d → %d >= %d，一口灌穿"
                     % (degs[-1], degs[-2], two_hi, you_cur + two_hi, target)
                 )
-                return ("use_card", c)
-
-        # ---- 路径 A2：天堂地狱造 9°（桌上没有高杯时，别让整局只有 5/5/1）----
-        if not state.brew_done and max_deg < 9 and not any(d >= 12 for d in degs):
-            c = pick("天堂地狱")
-            if c is not None:
-                state.brew_done = True
-                log("    [自爆灌穿] 桌上最高仅 %d°，先拍「天堂地狱」造 9° 炸杯" % max_deg)
                 return ("use_card", c)
 
         # ---- 紧急续命：任何一杯都会踩进禁区 → 冷静是唯一能抬上限/降醉的牌 ----
@@ -3119,6 +3195,14 @@ def decide_duel_card_action(
         if len(checks) >= 2:
             return ("use_card", checks[0])
 
+    # ===== 连招顺序闸门：铺垫牌优先（造酒 → 翻倍 → 终结牌）=====
+    # 终结牌（错乱之钟/双杯双饮/呕吐之吻）一点下去就立刻进选杯，手里还没打出去的
+    # 天堂地狱/恶魔的祝福当场作废 → 整套连招断在半路、合计增量直接对不上。
+    # 只有「这道闸门唯一要挡的是排在前面的 3c-特例双杯双饮」——3d/4a 本来就先跑，
+    # 负数水时 3d 会自己拒绝造酒，这里必须放行，避免两边互相卡死。
+    setup_first = combo_setup_pending(usable, degs, you_max, state, target_mode)
+    finisher_blocked = setup_first and not negative_water
+
     # ===== 3. 积极增益/过牌 =====
     # 3a 兴奋剂：YOU>=1 且手牌未满，见就打
     c = pick("兴奋剂")
@@ -3141,7 +3225,10 @@ def decide_duel_card_action(
 
     # 3c-特例 低成本准斩杀：[5,1,1]/[5,-3,1] + 溢出双杯双饮>=2 + 裸5°能收尾
     # 破例交 1 张双杯双饮提速，顺手腾出抽牌空间（仍严格遵守自饮 < you_max）。
-    if target_mode in ("super_win", "normal_win", "farm"):
+    # 但它排在 3d(天堂地狱) / 4a(祝福) 之前——手里还有造酒/翻倍牌时先铺垫，
+    # 否则双杯双饮这个终结牌一点下去就进选杯，后面的造酒步骤全被跳过。
+    # （负数水时 3d 自己会拒绝造酒，这里必须放行，避免两边互相卡死。）
+    if target_mode in ("super_win", "normal_win", "farm") and not finisher_blocked:
         double_count = sum(
             1 for c0 in scanned_cards
             if _match_card_name(c0.get("name", ""), ("双杯双饮",))
@@ -3153,6 +3240,8 @@ def decide_duel_card_action(
             if c is not None:
                 state.double_drink_active = True
                 return ("use_card", c)
+    elif finisher_blocked and target_mode in ("super_win", "normal_win", "farm"):
+        log("    [连招顺序] 手里还有造酒/翻倍铺垫牌 → 双杯双饮让位，先铺垫再收尾")
 
     # 3d 天堂地狱：桌上没有大酒(最高<8) 就赌 +9；
     # 若已赌输成 -3 水且未触发上面的准斩杀特例 → 省下所有进攻牌，直接喝 -3 回血
@@ -3175,10 +3264,12 @@ def decide_duel_card_action(
                 return ("use_card", c)
 
     # ===== 4. 进攻牌：不死憋核弹 =====
-    # 4a 恶魔的祝福：有就砸最高度杯（只要最高度杯不至于把自己喝死）；
-    # 天堂地狱赌输出 -3 水时留住造酒牌，先喝水回血
+    # 4a 恶魔的祝福：有就砸最高度杯（只要最高度杯不至于把自己喝死）。
+    # 旧条件「not negative_water」把 [9,9,-3] 这类「回血水 + 真高杯」的桌子一刀切封死，
+    # 连招永远叠不起来；只要桌上还有 >=8° 的真高杯就允许翻倍（回血水不参与翻倍）。
+    has_high_cup = any(d >= 8 for d in degs)
     c = pick("恶魔的祝福")
-    if (c is not None and not negative_water and not bless_blind
+    if (c is not None and (not negative_water or has_high_cup) and not bless_blind
             and state.blessed_times < 3 and (not degs or min_deg < margin)):
         return ("use_card", c)
 
@@ -3187,7 +3278,7 @@ def decide_duel_card_action(
     # 负数水只说明「有一杯回血水」，不代表不能拿另外的高杯打连招。
     # 实机 15:58：桌面 [9,9,-3] 被「negative_water=True」一刀切封死所有爆发件，
     # 结果连 77+9+9=95 的必杀都打不出去。只要还剩一杯够狠(>=5)就放行。
-    combo_high = any(d >= 8 for d in degs)
+    combo_high = has_high_cup
     burst_ok = (not basic_table) and (not negative_water or combo_high) and (not blind_cups)
     kill = kill_target(femme_max, target_mode)
     # 超醉控血回合：即使能普通斩杀，只要落点不是 <=max-1 或 >=max+11 就不出手
@@ -4610,8 +4701,65 @@ def handle_duel_card(
         _wait_button_gone(rect, "duel_button.png", max_wait=0.9)
         return True
 
-    name = card["name"]
-    cx, cy = card["pos"]
+    # ===== 单回合连招：铺垫牌可连打，终结牌收尾 =====
+    # 旧逻辑每 tick 只出一张牌，出完就回到「点对决」；天堂地狱/祝福这类铺垫牌打到
+    # 一半就停，整套连招永远凑不出来（实机 18:53 就是造完 9° 就停手）。
+    _play_combo_chain(
+        rect,
+        plan,
+        dry=dry,
+        target_mode=target_mode,
+        peek_active=peek_active,
+        prefer_calm=prefer_calm,
+        bridge_state=bridge_state,
+        coins=coins,
+    )
+    return True
+
+
+def _combo_settle(rect, dry: bool = False, budget: Optional[float] = None) -> Tuple[bool, Any]:
+    """等这一张牌的动画 + 点杯子交互彻底走完，回到「对决」界面。
+
+    铺垫牌（天堂地狱=选杯+抛硬币、祝福=选杯、查验=点杯辨认）都会弹出子界面，
+    这些必须先走完，否则下一张牌没有落点。返回 (是否回到对决, 当前帧)。
+    """
+    if dry:
+        return True, None
+    end = time.time() + float(budget or COMBO_SETTLE_TIMEOUT)
+    while time.time() < end:
+        try:
+            im = to_ref(grab(rect))
+        except Exception:
+            time.sleep(0.25)
+            continue
+        if _in_hold():
+            _hold_step(rect, im, dry=dry)
+            time.sleep(0.2)
+            continue
+        back_hit = find_back_button(im)
+        if back_hit is not None and (PENDING_TARGET_CARD is not None or _PENDING_CHECK_IDX[0] is not None):
+            handle_check_mode(rect, im, dry=dry, back_hit=back_hit)
+            time.sleep(0.2)
+            continue
+        if find_button(im, "duel_button.png", ["对决"], 0.8, use_ocr_fallback=False) is not None:
+            return True, im
+        time.sleep(0.25)
+    return False, None
+
+
+def _execute_duel_card_once(rect, card: dict, dry: bool = False) -> Tuple[bool, bool]:
+    """打出一张牌并校验是否真的生效。返回 (是否成功, 是否终结牌)。
+
+    点击未生效（手牌还在、界面没动）时换 6px 落点重试一次；仍无效则记黑名单并
+    交回连招循环退出，绝不无限重打同一张牌。
+    """
+    global PENDING_TARGET_CARD
+    name = str(card.get("name", ""))
+    try:
+        cx, cy = card["pos"]
+    except (KeyError, TypeError, ValueError):
+        return False, False
+
     click_ref(rect, cx, cy)
     is_target_card = _match_card_name(name, TARGET_SELECT_CARDS)
     is_immediate_card = _match_card_name(name, IMMEDIATE_SELECT_CARDS) and not is_target_card
@@ -4631,9 +4779,17 @@ def handle_duel_card(
         c2, _ = read_card_detail(rect, im2)
         still_same = any(x[0] == name for x in c2)
     if still_duel and still_same:
-        _FAIL_ONCE.add(name)
-        log("    对决界面：牌“%s”疑似没反应，跳过" % name)
-        return True
+        # 重试一次：手牌滑动/动画抖动会把点击吞掉，换 6px 落点再来一下
+        click_ref(rect, cx, max(0, int(cy) - 6))
+        time.sleep(0.35)
+        im3 = to_ref(grab(rect))
+        if find_button(im3, "duel_button.png", ["对决"], 0.8, use_ocr_fallback=False) is not None:
+            _FAIL_ONCE.add(name)
+            log("    对决界面：牌“%s”连点两次无效 → 放弃该牌并结束本回合出牌" % name)
+            if _match_card_name(name, ("天堂地狱",)):
+                ROUND.brew_done = False  # 造酒没打出去 → 解开一次性锁，允许下次重来
+            return False, False
+
     _FAIL_ONCE.discard(name)
     log("    对决界面：用牌“%s”" % name)
     if not dry:
@@ -4670,11 +4826,114 @@ def handle_duel_card(
             c for c in _CARD_SCAN_CACHE if not (c[0] == name and c[1] == cx and c[2] == cy)
         ]
 
-    if is_immediate_card:
-        log("    ★ 打出终结牌“%s”，游戏立即进入选杯，不点「对决」" % name)
-        return True
+    # 终结判定：凡「点完就离开出牌阶段」的牌都算终结。
+    # 碎杯破局同时出现在 TARGET/IMMEDIATE 里（先点杯再离开），所以不能只看
+    # is_immediate_card，否则会把它当铺垫牌，白等一轮「回到对决」。
+    terminal = bool(is_immediate_card or _match_card_name(name, IMMEDIATE_SELECT_CARDS))
+    if terminal:
+        if is_target_card:
+            log("    ★ 终结牌“%s”已打出（先点目标杯，再离开出牌阶段）" % name)
+        else:
+            log("    ★ 打出终结牌“%s”，游戏立即进入选杯，不点「对决」" % name)
+        return True, True
+    return True, False
 
-    return True
+
+def _play_combo_chain(
+    rect,
+    plan: dict,
+    dry: bool = False,
+    target_mode: str = "super_win",
+    peek_active: bool = False,
+    prefer_calm: bool = False,
+    bridge_state: Optional[dict] = None,
+    coins: Optional[int] = None,
+) -> List[str]:
+    """单回合连续出牌循环：铺垫牌连打 → 重读状态 → 继续打 → 终结牌收尾。
+
+    - 每打完一张**不结束出牌阶段的牌**后，等动画/点杯结算、重读酒杯/手牌/金币，
+      再评估是否继续打连招下一张；打完终结牌或无牌可打才进选杯。
+    - 逐张校验诡计税金币、醉意门槛、限制锁（门槛/锁由 _scan_hand_cards + _card_usable 保证）。
+    - 硬上限 COMBO_MAX_CARDS_PER_TURN 张 + 点击无效即退出，杜绝死循环。
+    """
+    played: List[str] = []
+    coins_left = None if coins is None else int(coins)
+    act, card = plan.get("act"), plan.get("card")
+    t0 = time.time()
+
+    for step in range(COMBO_MAX_CARDS_PER_TURN):
+        if step > 0:
+            if time.time() - t0 > COMBO_TOTAL_TIMEOUT:
+                log("    [连招] 已耗时 %.0fs 达上限 → 结束本回合出牌（已出 %s）"
+                    % (time.time() - t0, " → ".join(played)))
+                break
+            ok, im = _combo_settle(rect, dry=dry)
+            if not ok:
+                log("    [连招] 第 %d 张后未回到对决界面 → 结束本回合出牌" % step)
+                break
+            state = read_state(im, bridge_state=bridge_state)
+            pcur, pcap = state["player"]
+            dcur, dcap = state["demon"]
+            scanned = _scan_hand_cards(rect, bridge_state, log)
+            if not scanned:
+                log("    [连招] 手牌读取为空 → 结束本回合出牌")
+                break
+            plan = plan_duel_action(
+                scanned,
+                pcur,
+                pcap,
+                dcur,
+                dcap,
+                ROUND,
+                target_mode=target_mode,
+                peek_active=peek_active,
+                prefer_calm=prefer_calm,
+                bridge_state=bridge_state,
+                coins=coins_left,
+            )
+            act, card = plan["act"], plan["card"]
+            for line in plan["thoughts"]:
+                log(line)
+
+        if act != "use_card" or card is None:
+            if step > 0:
+                log("    [连招] 已出 %d 张（%s），无后续可打牌 → 进入选杯"
+                    % (len(played), " → ".join(played)))
+            return played
+
+        ok_tax, cost, why = combo_card_tax_ok(card, coins_left)
+        if not ok_tax:
+            log("    [连招] %s → 停止本回合出牌" % why)
+            return played
+
+        # 同名防重：桥手牌可能滞后一帧仍报已打出的牌，同回合绝不重复打同一张
+        # （恶魔的祝福是有意叠多张，允许重复）。
+        _nm = str(card.get("name", ""))
+        if _nm and _nm in played and not _match_card_name(_nm, ("恶魔的祝福",)):
+            log("    [连招] “%s”本回合已打过（桥手牌滞后）→ 结束本回合出牌" % _nm)
+            return played
+
+        ok, terminal = _execute_duel_card_once(rect, card, dry=dry)
+        if not ok:
+            if played:
+                log("    [连招] 第 %d 张“%s”未生效 → 结束本回合出牌（已出 %s）"
+                    % (len(played) + 1, card.get("name", ""), " → ".join(played)))
+            return played
+
+        played.append(str(card.get("name", "")))
+        if coins_left is not None and cost:
+            coins_left -= cost
+
+        if terminal:
+            log("    ★ 终结牌“%s”已打出 → 本回合连招收尾，进入选杯" % card.get("name", ""))
+            break
+        if step >= COMBO_MAX_CARDS_PER_TURN - 1:
+            log("    ★ 连招熔断：单回合已连出 %d 张，强制结束出牌阶段" % len(played))
+            break
+
+    if len(played) > 1:
+        log("    ★ 连招完成：本回合连续出牌 %d 张 → %s" % (len(played), " → ".join(played)))
+    return played
 
 
 def _wait_with_skip(rect, seconds: float, dry: bool = False) -> None:

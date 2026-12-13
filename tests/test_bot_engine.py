@@ -4018,5 +4018,139 @@ class TestFifthEndingSelfBurst(unittest.TestCase):
         )
 
 
+class TestComboChain(unittest.TestCase):
+    """单回合多卡连招：铺垫牌连打 → 终结牌收尾（旧版每回合只出一张）。"""
+
+    def _card(self, name, pos=(300, 900)):
+        return {"name": name, "req": 0, "pos": pos, "can_select": True}
+
+    def test_card_taxonomy(self):
+        self.assertTrue(bot_engine.card_is_setup(self._card("天堂地狱")))
+        self.assertTrue(bot_engine.card_is_setup(self._card("恶魔的祝福")))
+        self.assertTrue(bot_engine.card_is_setup(self._card("冷静")))
+        self.assertTrue(bot_engine.card_is_finisher(self._card("错乱之钟")))
+        self.assertTrue(bot_engine.card_is_finisher(self._card("双杯双饮")))
+        self.assertTrue(bot_engine.card_is_finisher(self._card("呕吐之吻")))
+        self.assertFalse(bot_engine.card_is_finisher(self._card("天堂地狱")))
+        self.assertFalse(bot_engine.card_is_setup(self._card("错乱之钟")))
+
+    def test_setup_pending_blocks_finisher(self):
+        """手里还有造酒/翻倍牌时终结牌让位（否则造酒步骤被跳过）。"""
+        st = bot_engine.RoundState()
+        usable = [self._card("天堂地狱"), self._card("双杯双饮")]
+        self.assertTrue(bot_engine.combo_setup_pending(usable, [1, 1, 5], 42, st, "super_win"))
+        # 已经是高酒桌 → 不需要造酒，终结牌可以直接上
+        self.assertFalse(bot_engine.combo_setup_pending(usable, [9, 9, 1], 42, st, "super_win"))
+        # 本回合已造过酒 → 不再挡
+        st.brew_done = True
+        st.blessed_times = 1
+        self.assertFalse(bot_engine.combo_setup_pending(usable, [1, 1, 5], 42, st, "super_win"))
+
+    def test_super_lose_plays_setup_before_finisher(self):
+        """05 路线：先造酒 → 再翻倍 → 最后双杯双饮，绝不先手终结牌。"""
+        st = bot_engine.RoundState()
+        cards = [
+            self._card("双杯双饮", (300, 900)),
+            self._card("恶魔的祝福", (440, 900)),
+            self._card("天堂地狱", (580, 900)),
+        ]
+        act, card = bot_engine.decide_duel_card_action(
+            cards, 20, 42, 10, 50, st, target_mode="super_lose", peek_active=True
+        )
+        self.assertEqual(act, "use_card")
+        self.assertEqual(card["name"], "天堂地狱", "必须先造 9° 再谈翻倍/双杯")
+        self.assertTrue(st.brew_done)
+
+    def test_super_win_finisher_yields_to_brew(self):
+        """00 自由模式：基础桌 + 手里有天堂地狱时，双杯双饮不许抢先。"""
+        st = bot_engine.RoundState()
+        cards = [
+            self._card("双杯双饮", (300, 900)),
+            self._card("天堂地狱", (440, 900)),
+        ]
+        act, card = bot_engine.decide_duel_card_action(
+            cards, 13, 47, 40, 78, st, target_mode="super_win", peek_active=True
+        )
+        self.assertEqual(act, "use_card")
+        self.assertEqual(card["name"], "天堂地狱")
+
+    def test_tax_gate_per_card(self):
+        with patch.object(bot_engine, "has_active_rule", return_value=True):
+            ok, cost, _ = bot_engine.combo_card_tax_ok({"name": "天堂地狱", "req": 2, "tax": 30}, 100)
+            self.assertTrue(ok)
+            self.assertEqual(cost, 30)
+            ok2, _c2, why = bot_engine.combo_card_tax_ok({"name": "天堂地狱", "req": 2, "tax": 30}, 10)
+            self.assertFalse(ok2)
+            self.assertIn("诡计税", why)
+
+    def test_play_combo_chain_runs_multiple_cards(self):
+        """核心回归：同一回合连续打出 造酒 → 翻倍 → 终结牌。"""
+        plans = [
+            {"act": "use_card", "card": self._card("天堂地狱", (300, 900)), "thoughts": []},
+            {"act": "use_card", "card": self._card("恶魔的祝福", (440, 900)), "thoughts": []},
+            {"act": "use_card", "card": self._card("双杯双饮", (580, 900)), "thoughts": []},
+        ]
+        seq = iter(plans[1:])
+        state = {"player": (20, 42), "demon": (10, 50)}
+
+        def fake_plan(*a, **k):
+            return next(seq, {"act": "click_duel", "card": None, "thoughts": []})
+
+        executed = []
+
+        def fake_exec(rect, card, dry=False):
+            executed.append(card["name"])
+            return True, bot_engine.card_is_finisher(card)
+
+        with patch.object(bot_engine, "_combo_settle", return_value=(True, np.zeros((10, 10, 3), np.uint8))), \
+                patch.object(bot_engine, "read_state", return_value=state), \
+                patch.object(bot_engine, "_scan_hand_cards", return_value=[self._card("X")]), \
+                patch.object(bot_engine, "plan_duel_action", side_effect=fake_plan), \
+                patch.object(bot_engine, "_execute_duel_card_once", side_effect=fake_exec):
+            played = bot_engine._play_combo_chain(
+                {"left": 0, "top": 0, "width": 1920, "height": 1080},
+                plans[0], target_mode="super_win", coins=999,
+            )
+        self.assertEqual(executed, ["天堂地狱", "恶魔的祝福", "双杯双饮"])
+        self.assertEqual(played, ["天堂地狱", "恶魔的祝福", "双杯双饮"])
+
+    def test_play_combo_chain_stops_on_click_failure(self):
+        """点击无效（牌没打出去）必须立刻退出，绝不无限重打。"""
+        first = {"act": "use_card", "card": self._card("天堂地狱"), "thoughts": []}
+        called = []
+
+        def fake_exec(rect, card, dry=False):
+            called.append(card["name"])
+            return False, False
+
+        with patch.object(bot_engine, "_execute_duel_card_once", side_effect=fake_exec):
+            played = bot_engine._play_combo_chain(
+                {"left": 0, "top": 0, "width": 1920, "height": 1080},
+                first, target_mode="super_win", coins=999,
+            )
+        self.assertEqual(played, [])
+        self.assertEqual(len(called), 1)
+
+    def test_play_combo_chain_respects_max_cards(self):
+        """铺垫牌无限可供时，单回合最多 COMBO_MAX_CARDS_PER_TURN 张。"""
+        st_plan = {"act": "use_card", "card": self._card("恶魔的祝福"), "thoughts": []}
+        executed = []
+
+        def fake_exec(rect, card, dry=False):
+            executed.append(card["name"])
+            return True, False
+
+        with patch.object(bot_engine, "_combo_settle", return_value=(True, np.zeros((10, 10, 3), np.uint8))), \
+                patch.object(bot_engine, "read_state", return_value={"player": (20, 42), "demon": (10, 50)}), \
+                patch.object(bot_engine, "_scan_hand_cards", return_value=[self._card("恶魔的祝福")]), \
+                patch.object(bot_engine, "plan_duel_action", return_value=st_plan), \
+                patch.object(bot_engine, "_execute_duel_card_once", side_effect=fake_exec):
+            played = bot_engine._play_combo_chain(
+                {"left": 0, "top": 0, "width": 1920, "height": 1080},
+                st_plan, target_mode="super_win", coins=999,
+            )
+        self.assertEqual(len(played), bot_engine.COMBO_MAX_CARDS_PER_TURN)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
